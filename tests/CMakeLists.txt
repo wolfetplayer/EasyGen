@@ -1,6 +1,7 @@
 add_executable(easygen-core-tests test_main.cpp)
 target_link_libraries(easygen-core-tests PRIVATE easygen-core)
 target_compile_definitions(easygen-core-tests PRIVATE EASYGEN_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+easygen_copy_runtime_dlls(easygen-core-tests)
 
 if(MSVC)
 	target_compile_options(easygen-core-tests PRIVATE /W4)

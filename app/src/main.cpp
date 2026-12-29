@@ -15,6 +15,8 @@
 #include "easygen/core/map_parser.hpp"
 #include "easygen/core/map_report.hpp"
 #include "easygen/core/math.hpp"
+#include "easygen/core/image_io.hpp"
+#include "easygen/core/project.hpp"
 #include "easygen/core/reference_mesh.hpp"
 #include "easygen/core/terrain.hpp"
 #include "easygen/core/texture_library.hpp"
@@ -32,9 +34,26 @@
 #include <sstream>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace
 {
+	struct UndoState
+	{
+		easygen::Terrain         terrain;
+		easygen::TerrainMaterial material;
+		int                      activeLayer = 0;
+	};
+
+	struct HeightmapImportState
+	{
+		bool        active = false;
+		std::string path;
+		float       minHeight = 0.0f;
+		float       maxHeight = 1024.0f;
+		bool        resize = false;
+	};
+
 	struct AppState
 	{
 		SDL_Window*                       window = nullptr;
@@ -79,6 +98,17 @@ namespace
 		bool                              writeMaterialFiles = true;
 		std::string                       status;
 		bool                              quit = false;
+		std::string                       projectPath;
+		bool                              dirty = false;
+		bool                              strokeActive = false;
+		double                            autosaveTimer = 0.0;
+		float                             heightmapMin = 0.0f;
+		float                             heightmapMax = 1024.0f;
+		HeightmapImportState              heightmapImport;
+		std::vector<UndoState>            undoStack;
+		std::vector<UndoState>            redoStack;
+		bool                              openHeightmapImportPopup = false;
+		std::string                       windowTitle;
 		double                            modelview[16]{};
 		double                            projection[16]{};
 		int                               viewport[4]{};
@@ -231,6 +261,83 @@ namespace
 		app.status = "Loaded " + std::to_string(loaded) + " of " + std::to_string(app.material.layers.size()) + " layer textures";
 	}
 
+	void updateWindowTitle(AppState& app)
+	{
+		std::string title = "EasyGen";
+		if (!app.projectPath.empty())
+		{
+			title += " - " + std::filesystem::path(app.projectPath).filename().string();
+		}
+		else if (app.hasReference)
+		{
+			title += " - " + app.referenceName;
+		}
+		if (app.dirty)
+		{
+			title += " *";
+		}
+		if (title != app.windowTitle)
+		{
+			app.windowTitle = title;
+			SDL_SetWindowTitle(app.window, title.c_str());
+		}
+	}
+
+	void pushUndoState(AppState& app, UndoState state)
+	{
+		app.undoStack.push_back(std::move(state));
+		if (app.undoStack.size() > 32)
+		{
+			app.undoStack.erase(app.undoStack.begin());
+		}
+		app.redoStack.clear();
+	}
+
+	void pushUndo(AppState& app)
+	{
+		pushUndoState(app, UndoState{ app.terrain, app.material, app.activeLayer });
+	}
+
+	void restoreUndoState(AppState& app, UndoState state)
+	{
+		app.terrain = std::move(state.terrain);
+		app.material = std::move(state.material);
+		app.activeLayer = state.activeLayer;
+		app.strokeActive = false;
+		syncTerrainFields(app);
+		reloadTextures(app);
+	}
+
+	void undo(AppState& app)
+	{
+		if (app.undoStack.empty())
+		{
+			return;
+		}
+		app.redoStack.push_back(UndoState{ app.terrain, app.material, app.activeLayer });
+		UndoState state = std::move(app.undoStack.back());
+		app.undoStack.pop_back();
+		restoreUndoState(app, std::move(state));
+		app.dirty = true;
+		app.status = "Undo";
+		updateWindowTitle(app);
+	}
+
+	void redo(AppState& app)
+	{
+		if (app.redoStack.empty())
+		{
+			return;
+		}
+		app.undoStack.push_back(UndoState{ app.terrain, app.material, app.activeLayer });
+		UndoState state = std::move(app.redoStack.back());
+		app.redoStack.pop_back();
+		restoreUndoState(app, std::move(state));
+		app.dirty = true;
+		app.status = "Redo";
+		updateWindowTitle(app);
+	}
+
 	void setDefaultExportFields(AppState& app)
 	{
 		std::string stem = "terrain";
@@ -272,7 +379,7 @@ namespace
 		syncTerrainFields(app);
 	}
 
-	bool loadReference(AppState& app, const std::string& path, std::string& error)
+	bool loadReferenceGeometry(AppState& app, const std::string& path, std::string& error)
 	{
 		std::string text;
 		if (!readTextFile(path, text, error))
@@ -303,16 +410,26 @@ namespace
 		app.hasReference = true;
 		app.referencePath = path;
 		app.referenceName = std::filesystem::path(path).filename().string();
+		return true;
+	}
+
+	bool loadReference(AppState& app, const std::string& path, std::string& error, bool fitTerrain = true)
+	{
+		if (!loadReferenceGeometry(app, path, error))
+		{
+			return false;
+		}
+
 		setDefaultExportFields(app);
 		syncLayerBuffers(app);
 		reloadTextures(app);
 
-		if (!app.terrain.valid() || !app.terrain.dirty())
+		if (fitTerrain && (!app.terrain.valid() || !app.terrain.dirty()))
 		{
 			fitTerrainToReference(app);
 		}
 		fitCamera(app);
-		SDL_SetWindowTitle(app.window, ("EasyGen - " + app.referenceName).c_str());
+		updateWindowTitle(app);
 
 		std::cout << "Loaded " << path << ": " << app.reference.triangles.size() << " triangles, "
 		          << app.referenceReport.entities << " entities, " << app.referenceReport.warnings.size() << " warnings\n";
@@ -357,6 +474,561 @@ namespace
 		return {};
 	}
 
+	std::string openFileDialog(const char* title, const char* filter, const char* extension)
+	{
+		char file[MAX_PATH]{};
+		OPENFILENAMEA ofn{};
+		ofn.lStructSize = sizeof(ofn);
+		ofn.lpstrFilter = filter;
+		ofn.nFilterIndex = 1;
+		ofn.lpstrFile = file;
+		ofn.nMaxFile = MAX_PATH;
+		ofn.lpstrTitle = title;
+		ofn.lpstrDefExt = extension;
+		ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+		if (GetOpenFileNameA(&ofn) == TRUE)
+		{
+			return file;
+		}
+		return {};
+	}
+
+	std::string saveFileDialog(const char* title, const char* filter, const std::string& suggested, const char* extension)
+	{
+		char file[MAX_PATH]{};
+		std::strncpy(file, suggested.c_str(), MAX_PATH - 1);
+		OPENFILENAMEA ofn{};
+		ofn.lStructSize = sizeof(ofn);
+		ofn.lpstrFilter = filter;
+		ofn.nFilterIndex = 1;
+		ofn.lpstrFile = file;
+		ofn.nMaxFile = MAX_PATH;
+		ofn.lpstrTitle = title;
+		ofn.lpstrDefExt = extension;
+		ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+		if (GetSaveFileNameA(&ofn) == TRUE)
+		{
+			return file;
+		}
+		return {};
+	}
+
+	std::string projectDialogPath(const AppState& app, const char* extension)
+	{
+		std::string stem = "terrain";
+		if (!app.projectPath.empty())
+		{
+			stem = std::filesystem::path(app.projectPath).stem().string();
+		}
+		else if (!app.referencePath.empty())
+		{
+			stem = std::filesystem::path(app.referencePath).stem().string();
+		}
+		return stem + extension;
+	}
+
+	int showSavePrompt(const AppState& app)
+	{
+		const SDL_MessageBoxButtonData buttons[] = {
+			{ SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Save" },
+			{ SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 1, "Discard" },
+			{ 0, 2, "Cancel" }
+		};
+		const SDL_MessageBoxData data{
+			SDL_MESSAGEBOX_WARNING,
+			app.window,
+			"Unsaved changes",
+			"Save changes to the current project?",
+			3,
+			buttons,
+			nullptr
+		};
+		int button = -1;
+		if (SDL_ShowMessageBox(&data, &button) != 0)
+		{
+			return 2;
+		}
+		return button;
+	}
+
+	int showRestorePrompt(const AppState& app)
+	{
+		const SDL_MessageBoxButtonData buttons[] = {
+			{ SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Restore" },
+			{ SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 1, "Discard" }
+		};
+		const SDL_MessageBoxData data{
+			SDL_MESSAGEBOX_INFORMATION,
+			app.window,
+			"Recover autosave",
+			"An EasyGen autosave was found. Restore it?",
+			2,
+			buttons,
+			nullptr
+		};
+		int button = -1;
+		if (SDL_ShowMessageBox(&data, &button) != 0)
+		{
+			return 1;
+		}
+		return button;
+	}
+
+	easygen::Project makeProject(const AppState& app)
+	{
+		easygen::Project project;
+		project.terrain = app.terrain;
+		project.material = app.material;
+		easygen::ProjectSettings& settings = project.settings;
+		settings.activeLayer = app.activeLayer;
+		settings.referencePath = app.referencePath;
+		settings.textureRoot = app.textureRoot;
+		settings.terrainTopShader = app.terrainTopShader;
+		settings.terrainShaderFolder = app.terrainShaderFolder;
+		settings.terrainShaderName = app.terrainShaderName;
+		settings.terrainShaderFile = app.terrainShaderFile;
+		settings.materialOutputRoot = app.materialOutputRoot;
+		settings.terrainAlphamap = app.terrainAlphamap;
+		settings.writeMaterialFiles = app.writeMaterialFiles;
+		settings.texturedPreview = app.texturedPreview;
+		settings.terrainWireframe = app.terrainWireframe;
+		settings.showReference = app.showReference;
+		settings.referenceWireframe = app.referenceWireframe;
+		settings.hideUtility = app.hideUtility;
+		settings.referenceOpacity = app.referenceOpacity;
+		settings.brushRadius = app.brushRadius;
+		settings.brushStrength = app.brushStrength;
+		settings.flySpeed = app.flySpeed;
+		settings.sculptTool = app.sculptTool;
+		settings.textureScale = app.textureScale;
+		settings.heightmapMin = app.heightmapMin;
+		settings.heightmapMax = app.heightmapMax;
+		settings.cameraX = app.camera.position.x;
+		settings.cameraY = app.camera.position.y;
+		settings.cameraZ = app.camera.position.z;
+		settings.cameraYaw = app.camera.yaw;
+		settings.cameraPitch = app.camera.pitch;
+		settings.cameraFov = app.camera.fovY;
+		return project;
+	}
+
+	void applyProject(AppState& app, const easygen::Project& project, const std::string& path, bool recovered)
+	{
+		app.terrain = project.terrain;
+		app.material = project.material;
+		const easygen::ProjectSettings& settings = project.settings;
+		app.activeLayer = std::clamp(settings.activeLayer, 0, std::max(0, static_cast<int>(app.material.layers.size()) - 1));
+		std::snprintf(app.textureRoot, sizeof(app.textureRoot), "%s", settings.textureRoot.c_str());
+		std::snprintf(app.terrainTopShader, sizeof(app.terrainTopShader), "%s", settings.terrainTopShader.c_str());
+		std::snprintf(app.terrainShaderFolder, sizeof(app.terrainShaderFolder), "%s", settings.terrainShaderFolder.c_str());
+		std::snprintf(app.terrainShaderName, sizeof(app.terrainShaderName), "%s", settings.terrainShaderName.c_str());
+		std::snprintf(app.terrainShaderFile, sizeof(app.terrainShaderFile), "%s", settings.terrainShaderFile.c_str());
+		std::snprintf(app.materialOutputRoot, sizeof(app.materialOutputRoot), "%s", settings.materialOutputRoot.c_str());
+		std::snprintf(app.terrainAlphamap, sizeof(app.terrainAlphamap), "%s", settings.terrainAlphamap.c_str());
+		app.writeMaterialFiles = settings.writeMaterialFiles;
+		app.texturedPreview = settings.texturedPreview;
+		app.terrainWireframe = settings.terrainWireframe;
+		app.showReference = settings.showReference;
+		app.referenceWireframe = settings.referenceWireframe;
+		app.hideUtility = settings.hideUtility;
+		app.referenceOpacity = settings.referenceOpacity;
+		app.brushRadius = settings.brushRadius;
+		app.brushStrength = settings.brushStrength;
+		app.flySpeed = settings.flySpeed;
+		app.sculptTool = std::clamp(settings.sculptTool, 0, 4);
+		app.textureScale = settings.textureScale;
+		app.heightmapMin = settings.heightmapMin;
+		app.heightmapMax = settings.heightmapMax;
+		app.camera.position = { settings.cameraX, settings.cameraY, settings.cameraZ };
+		app.camera.yaw = settings.cameraYaw;
+		app.camera.pitch = settings.cameraPitch;
+		app.camera.fovY = settings.cameraFov;
+		app.strokeActive = false;
+		app.undoStack.clear();
+		app.redoStack.clear();
+		app.reference = easygen::ReferenceMesh{};
+		app.referenceReport = easygen::MapReport{};
+		app.hasReference = false;
+		app.referencePath = settings.referencePath;
+		app.referenceName = std::filesystem::path(settings.referencePath).filename().string();
+		syncTerrainFields(app);
+		reloadTextures(app);
+
+		std::string referenceError;
+		if (!settings.referencePath.empty() && !loadReferenceGeometry(app, settings.referencePath, referenceError))
+		{
+			app.status = "Project opened; reference map not loaded: " + referenceError;
+		}
+		else
+		{
+			app.status = recovered ? "Recovered autosave" : "Opened project: " + std::filesystem::path(path).filename().string();
+		}
+		app.projectPath = recovered ? std::string() : path;
+		app.dirty = recovered;
+		app.autosaveTimer = 0.0;
+		updateWindowTitle(app);
+	}
+
+	std::filesystem::path autosavePath()
+	{
+		return std::filesystem::temp_directory_path() / "easygen_autosave.egn";
+	}
+
+	void clearAutosave()
+	{
+		std::error_code code;
+		std::filesystem::remove(autosavePath(), code);
+	}
+
+	bool openProjectFile(AppState& app, const std::string& path, bool recovered, std::string& error)
+	{
+		easygen::Project project;
+		if (!easygen::loadProject(project, path, error))
+		{
+			return false;
+		}
+		if (project.material.layers.size() > app.layerTextureBuffers.size())
+		{
+			error = "project has more than " + std::to_string(app.layerTextureBuffers.size()) + " terrain layers";
+			return false;
+		}
+		applyProject(app, project, path, recovered);
+		if (!recovered)
+		{
+			clearAutosave();
+		}
+		return true;
+	}
+
+	bool saveProjectFile(AppState& app, const std::string& path, std::string& error)
+	{
+		const easygen::Project project = makeProject(app);
+		if (!easygen::saveProject(project, path, error))
+		{
+			return false;
+		}
+		app.projectPath = path;
+		app.dirty = false;
+		app.autosaveTimer = 0.0;
+		clearAutosave();
+		updateWindowTitle(app);
+		return true;
+	}
+
+	bool saveProjectInteractive(AppState& app)
+	{
+		std::string path = app.projectPath;
+		if (path.empty())
+		{
+			path = saveFileDialog(
+				"Save EasyGen project",
+				"EasyGen project (*.egn)\0*.egn\0All files (*.*)\0*.*\0",
+				projectDialogPath(app, ".egn"),
+				"egn");
+			if (path.empty())
+			{
+				return false;
+			}
+		}
+		std::string error;
+		if (!saveProjectFile(app, path, error))
+		{
+			showError(app, error);
+			app.status = "Failed to save project: " + error;
+			return false;
+		}
+		app.status = "Saved project: " + path;
+		return true;
+	}
+
+	bool saveProjectAs(AppState& app)
+	{
+		const std::string path = saveFileDialog(
+			"Save EasyGen project as",
+			"EasyGen project (*.egn)\0*.egn\0All files (*.*)\0*.*\0",
+			projectDialogPath(app, ".egn"),
+			"egn");
+		if (path.empty())
+		{
+			return false;
+		}
+		std::string error;
+		if (!saveProjectFile(app, path, error))
+		{
+			showError(app, error);
+			app.status = "Failed to save project: " + error;
+			return false;
+		}
+		app.status = "Saved project: " + path;
+		return true;
+	}
+
+	bool confirmSaveChanges(AppState& app)
+	{
+		if (!app.dirty)
+		{
+			return true;
+		}
+		const int choice = showSavePrompt(app);
+		if (choice == 0)
+		{
+			return saveProjectInteractive(app);
+		}
+		return choice == 1;
+	}
+
+	void newProject(AppState& app)
+	{
+		app.terrain.reset(96, 96, -1024.0, -1024.0, 1024.0, 1024.0, 0.0);
+		app.material = easygen::defaultTerrainMaterial();
+		app.activeLayer = 0;
+		app.terrainCellsX = 96;
+		app.terrainCellsY = 96;
+		app.terrainWidthX = 2048.0f;
+		app.terrainWidthY = 2048.0f;
+		app.terrainOriginX = -1024.0f;
+		app.terrainOriginY = -1024.0f;
+		app.terrainOriginZ = 0.0f;
+		app.heightmapMin = 0.0f;
+		app.heightmapMax = 1024.0f;
+		app.reference = easygen::ReferenceMesh{};
+		app.referenceReport = easygen::MapReport{};
+		app.hasReference = false;
+		app.referencePath.clear();
+		app.referenceName.clear();
+		app.projectPath.clear();
+		app.dirty = false;
+		app.strokeActive = false;
+		app.autosaveTimer = 0.0;
+		app.undoStack.clear();
+		app.redoStack.clear();
+		app.sculptTool = 0;
+		app.brushRadius = 128.0f;
+		app.brushStrength = 2.0f;
+		app.flySpeed = 900.0f;
+		app.textureScale = 256.0f;
+		app.texturedPreview = true;
+		app.terrainWireframe = false;
+		app.showReference = true;
+		app.referenceWireframe = false;
+		app.hideUtility = true;
+		app.referenceOpacity = 0.78f;
+		app.writeMaterialFiles = true;
+		setDefaultExportFields(app);
+		syncTerrainFields(app);
+		reloadTextures(app);
+		fitCamera(app);
+		clearAutosave();
+		updateWindowTitle(app);
+		app.status = "New project";
+	}
+
+	void openProject(AppState& app)
+	{
+		if (!confirmSaveChanges(app))
+		{
+			return;
+		}
+		const std::string path = openFileDialog(
+			"Open EasyGen project",
+			"EasyGen project (*.egn)\0*.egn\0All files (*.*)\0*.*\0",
+			"egn");
+		if (path.empty())
+		{
+			return;
+		}
+		std::string error;
+		if (!openProjectFile(app, path, false, error))
+		{
+			showError(app, error);
+			app.status = "Failed to open project: " + error;
+			return;
+		}
+	}
+
+	void maybeAutosave(AppState& app, double deltaSeconds)
+	{
+		if (!app.dirty)
+		{
+			app.autosaveTimer = 0.0;
+			return;
+		}
+		app.autosaveTimer += deltaSeconds;
+		if (app.autosaveTimer < 30.0)
+		{
+			return;
+		}
+		app.autosaveTimer = 0.0;
+		std::string error;
+		const easygen::Project project = makeProject(app);
+		if (!easygen::saveProject(project, autosavePath().string(), error))
+		{
+			app.status = "Autosave failed: " + error;
+		}
+	}
+
+	void recoverAutosave(AppState& app)
+	{
+		std::error_code code;
+		if (!std::filesystem::exists(autosavePath(), code))
+		{
+			return;
+		}
+		if (showRestorePrompt(app) != 0)
+		{
+			clearAutosave();
+			return;
+		}
+		std::string error;
+		if (!openProjectFile(app, autosavePath().string(), true, error))
+		{
+			showError(app, "Failed to restore autosave: " + error);
+			clearAutosave();
+		}
+	}
+
+	bool requestQuit(AppState& app)
+	{
+		if (!confirmSaveChanges(app))
+		{
+			return false;
+		}
+		clearAutosave();
+		app.quit = true;
+		return true;
+	}
+
+	void importHeightmap(AppState& app)
+	{
+		const std::string path = openFileDialog(
+			"Import heightmap",
+			"BMP image (*.bmp)\0*.bmp\0All files (*.*)\0*.*\0",
+			"bmp");
+		if (path.empty())
+		{
+			return;
+		}
+		app.heightmapImport.active = true;
+		app.heightmapImport.path = path;
+		app.heightmapImport.minHeight = app.heightmapMin;
+		app.heightmapImport.maxHeight = app.heightmapMax;
+		app.heightmapImport.resize = false;
+		app.openHeightmapImportPopup = true;
+	}
+
+	bool applyHeightmapImport(AppState& app, const HeightmapImportState& state, std::string& error)
+	{
+		easygen::HeightmapImportOptions options;
+		options.minHeight = state.minHeight;
+		options.maxHeight = state.maxHeight;
+		options.resizeToImage = state.resize;
+		easygen::Terrain terrain = app.terrain;
+		if (!easygen::importHeightmapBmp(terrain, state.path, options, error))
+		{
+			return false;
+		}
+		pushUndo(app);
+		app.terrain = std::move(terrain);
+		app.heightmapMin = state.minHeight;
+		app.heightmapMax = state.maxHeight;
+		syncTerrainFields(app);
+		fitCamera(app);
+		app.dirty = true;
+		updateWindowTitle(app);
+		app.status = "Imported heightmap: " + std::filesystem::path(state.path).filename().string();
+		return true;
+	}
+
+	void exportHeightmap(AppState& app)
+	{
+		if (!app.terrain.valid())
+		{
+			showError(app, "Terrain is not initialized.");
+			return;
+		}
+		const std::string path = saveFileDialog(
+			"Export heightmap",
+			"BMP image (*.bmp)\0*.bmp\0All files (*.*)\0*.*\0",
+			projectDialogPath(app, "_height.bmp"),
+			"bmp");
+		if (path.empty())
+		{
+			return;
+		}
+		const double minHeight = app.terrain.minHeight();
+		const double maxHeight = app.terrain.maxHeight() > minHeight ? app.terrain.maxHeight() : minHeight + 1.0;
+		std::string error;
+		if (!easygen::exportHeightmapBmp(app.terrain, path, minHeight, maxHeight, error))
+		{
+			showError(app, error);
+			app.status = "Failed to export heightmap: " + error;
+			return;
+		}
+		app.heightmapMin = static_cast<float>(minHeight);
+		app.heightmapMax = static_cast<float>(maxHeight);
+		app.status = "Exported heightmap: " + path;
+	}
+
+	void importAlphamap(AppState& app)
+	{
+		const std::string path = openFileDialog(
+			"Import alphamap",
+			"PCX image (*.pcx)\0*.pcx\0All files (*.*)\0*.*\0",
+			"pcx");
+		if (path.empty())
+		{
+			return;
+		}
+		easygen::Terrain terrain = app.terrain;
+		easygen::TerrainMaterial material = app.material;
+		std::string error;
+		if (!easygen::importAlphamapPcx(terrain, material, path, static_cast<int>(app.layerTextureBuffers.size()), error))
+		{
+			showError(app, error);
+			app.status = "Failed to import alphamap: " + error;
+			return;
+		}
+		pushUndo(app);
+		app.terrain = std::move(terrain);
+		app.material = std::move(material);
+		app.activeLayer = std::clamp(app.activeLayer, 0, static_cast<int>(app.material.layers.size()) - 1);
+		reloadTextures(app);
+		app.dirty = true;
+		updateWindowTitle(app);
+		app.status = "Imported alphamap: " + path;
+	}
+
+	void exportAlphamap(AppState& app)
+	{
+		if (!app.terrain.valid())
+		{
+			showError(app, "Terrain is not initialized.");
+			return;
+		}
+		if (app.material.layers.empty())
+		{
+			showError(app, "Terrain material has no layers.");
+			return;
+		}
+		const std::string path = saveFileDialog(
+			"Export alphamap",
+			"PCX image (*.pcx)\0*.pcx\0All files (*.*)\0*.*\0",
+			projectDialogPath(app, "_alpha.pcx"),
+			"pcx");
+		if (path.empty())
+		{
+			return;
+		}
+		std::string error;
+		if (!easygen::exportAlphamapPcx(app.terrain, app.material, path, error))
+		{
+			showError(app, error);
+			app.status = "Failed to export alphamap: " + error;
+			return;
+		}
+		app.status = "Exported alphamap: " + path;
+	}
+
 	void openReference(AppState& app)
 	{
 		const std::string path = openMapDialog();
@@ -371,6 +1043,8 @@ namespace
 			app.status = "Failed to load reference: " + error;
 			return;
 		}
+		app.dirty = true;
+		updateWindowTitle(app);
 		app.status = "Loaded reference: " + app.referenceName;
 	}
 
@@ -441,6 +1115,7 @@ namespace
 
 	void applyTerrainSize(AppState& app)
 	{
+		pushUndo(app);
 		app.terrainCellsX = std::clamp(app.terrainCellsX, 2, 512);
 		app.terrainCellsY = std::clamp(app.terrainCellsY, 2, 512);
 		const double widthX = std::max(64.0, static_cast<double>(app.terrainWidthX));
@@ -455,6 +1130,8 @@ namespace
 			app.terrainOriginZ);
 		syncTerrainFields(app);
 		fitCamera(app);
+		app.dirty = true;
+		updateWindowTitle(app);
 		app.status = "Applied terrain size";
 	}
 
@@ -462,8 +1139,11 @@ namespace
 	{
 		if (app.hasReference)
 		{
+			pushUndo(app);
 			fitTerrainToReference(app);
 			fitCamera(app);
+			app.dirty = true;
+			updateWindowTitle(app);
 			app.status = "Terrain fitted to reference ground bounds";
 		}
 		else
@@ -827,6 +1507,11 @@ namespace
 			easygen::Vec3 hit;
 			if (computeRay(app, io, ray) && app.terrain.raycast(ray, hit))
 			{
+				if (!app.strokeActive)
+				{
+					pushUndo(app);
+					app.strokeActive = true;
+				}
 				if (app.sculptTool == 4)
 				{
 					app.terrain.paintLayer(hit, app.brushRadius, app.activeLayer);
@@ -840,29 +1525,146 @@ namespace
 						static_cast<easygen::SculptTool>(app.sculptTool),
 						io.DeltaTime);
 				}
+				app.dirty = true;
+				updateWindowTitle(app);
 			}
+		}
+		if (!io.MouseDown[0])
+		{
+			app.strokeActive = false;
+		}
+	}
+
+	void handleShortcuts(AppState& app, const ImGuiIO& io)
+	{
+		if (io.WantTextInput || ImGui::IsAnyItemActive() || io.MouseDown[0])
+		{
+			return;
+		}
+		if (ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+		{
+			return;
+		}
+		if (!io.KeyCtrl)
+		{
+			return;
+		}
+		if (ImGui::IsKeyPressed(ImGuiKey_N, false))
+		{
+			if (confirmSaveChanges(app))
+			{
+				newProject(app);
+			}
+		}
+		else if (ImGui::IsKeyPressed(ImGuiKey_O, false))
+		{
+			openProject(app);
+		}
+		else if (ImGui::IsKeyPressed(ImGuiKey_S, false))
+		{
+			if (io.KeyShift)
+			{
+				saveProjectAs(app);
+			}
+			else
+			{
+				saveProjectInteractive(app);
+			}
+		}
+		else if (ImGui::IsKeyPressed(ImGuiKey_Z, false))
+		{
+			if (io.KeyShift)
+			{
+				redo(app);
+			}
+			else
+			{
+				undo(app);
+			}
+		}
+		else if (ImGui::IsKeyPressed(ImGuiKey_Y, false))
+		{
+			redo(app);
 		}
 	}
 
 	void drawUI(AppState& app)
 	{
 		ImGuiIO& io = ImGui::GetIO();
+		maybeAutosave(app, static_cast<double>(io.DeltaTime));
+		updateWindowTitle(app);
 		if (ImGui::BeginMainMenuBar())
 		{
 			if (ImGui::BeginMenu("File"))
 			{
+				if (ImGui::MenuItem("New Project", "Ctrl+N"))
+				{
+					if (confirmSaveChanges(app))
+					{
+						newProject(app);
+					}
+				}
+				if (ImGui::MenuItem("Open Project...", "Ctrl+O"))
+				{
+					openProject(app);
+				}
+				if (ImGui::MenuItem("Save Project", "Ctrl+S"))
+				{
+					saveProjectInteractive(app);
+				}
+				if (ImGui::MenuItem("Save Project As..."))
+				{
+					saveProjectAs(app);
+				}
+				ImGui::Separator();
 				if (ImGui::MenuItem("Open Reference Map..."))
 				{
 					openReference(app);
 				}
-				if (ImGui::MenuItem("Export Terrain Map...", nullptr, false, app.terrain.valid()))
+				if (ImGui::BeginMenu("Import"))
 				{
-					exportTerrain(app);
+					if (ImGui::MenuItem("Heightmap (BMP)...", nullptr, false, app.terrain.valid()))
+					{
+						importHeightmap(app);
+					}
+					if (ImGui::MenuItem("Alphamap (PCX)...", nullptr, false, app.terrain.valid()))
+					{
+						importAlphamap(app);
+					}
+					ImGui::EndMenu();
+				}
+				if (ImGui::BeginMenu("Export"))
+				{
+					if (ImGui::MenuItem("Terrain Map...", nullptr, false, app.terrain.valid()))
+					{
+						exportTerrain(app);
+					}
+					if (ImGui::MenuItem("Heightmap (BMP)...", nullptr, false, app.terrain.valid()))
+					{
+						exportHeightmap(app);
+					}
+					if (ImGui::MenuItem("Alphamap (PCX)...", nullptr, false, app.terrain.valid()))
+					{
+						exportAlphamap(app);
+					}
+					ImGui::EndMenu();
 				}
 				ImGui::Separator();
 				if (ImGui::MenuItem("Quit"))
 				{
-					app.quit = true;
+					requestQuit(app);
+				}
+				ImGui::EndMenu();
+			}
+			if (ImGui::BeginMenu("Edit"))
+			{
+				if (ImGui::MenuItem("Undo", "Ctrl+Z", false, !app.undoStack.empty()))
+				{
+					undo(app);
+				}
+				if (ImGui::MenuItem("Redo", "Ctrl+Y", false, !app.redoStack.empty()))
+				{
+					redo(app);
 				}
 				ImGui::EndMenu();
 			}
@@ -880,6 +1682,39 @@ namespace
 				ImGui::EndMenu();
 			}
 			ImGui::EndMainMenuBar();
+		}
+
+		if (app.openHeightmapImportPopup)
+		{
+			ImGui::OpenPopup("Import Heightmap");
+			app.openHeightmapImportPopup = false;
+		}
+		if (ImGui::BeginPopupModal("Import Heightmap", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+		{
+			ImGui::TextWrapped("%s", std::filesystem::path(app.heightmapImport.path).filename().string().c_str());
+			ImGui::InputFloat("Min height", &app.heightmapImport.minHeight, 16.0f, 128.0f, "%.1f");
+			ImGui::InputFloat("Max height", &app.heightmapImport.maxHeight, 16.0f, 128.0f, "%.1f");
+			ImGui::Checkbox("Resize grid to image", &app.heightmapImport.resize);
+			if (ImGui::Button("Import"))
+			{
+				std::string error;
+				if (applyHeightmapImport(app, app.heightmapImport, error))
+				{
+					app.heightmapImport.active = false;
+					ImGui::CloseCurrentPopup();
+				}
+				else
+				{
+					showError(app, error);
+				}
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Cancel"))
+			{
+				app.heightmapImport.active = false;
+				ImGui::CloseCurrentPopup();
+			}
+			ImGui::EndPopup();
 		}
 
 		const float menuHeight = ImGui::GetFrameHeight();
@@ -974,15 +1809,36 @@ namespace
 				app.activeLayer = i;
 			}
 			ImGui::SameLine();
-			ImGui::ColorEdit3("##color", layer.color.data(), ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel);
+			const std::array<float, 3> colorBefore = layer.color;
+			if (ImGui::ColorEdit3("##color", layer.color.data(), ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel))
+			{
+				app.dirty = true;
+				updateWindowTitle(app);
+			}
+			if (ImGui::IsItemActivated())
+			{
+				UndoState state{ app.terrain, app.material, app.activeLayer };
+				state.material.layers[static_cast<std::size_t>(i)].color = colorBefore;
+				pushUndoState(app, std::move(state));
+			}
+			const std::string textureBefore = layer.texture;
 			if (ImGui::InputText("Texture", app.layerTextureBuffers[static_cast<std::size_t>(i)].data(), app.layerTextureBuffers[static_cast<std::size_t>(i)].size()))
 			{
 				layer.texture = app.layerTextureBuffers[static_cast<std::size_t>(i)].data();
+				app.dirty = true;
+				updateWindowTitle(app);
+			}
+			if (ImGui::IsItemActivated())
+			{
+				UndoState state{ app.terrain, app.material, app.activeLayer };
+				state.material.layers[static_cast<std::size_t>(i)].texture = textureBefore;
+				pushUndoState(app, std::move(state));
 			}
 			ImGui::PopID();
 		}
 		if (ImGui::Button("Add Layer") && app.material.layers.size() < app.layerTextureBuffers.size())
 		{
+			pushUndo(app);
 			easygen::TerrainLayer layer;
 			layer.name = "Layer " + std::to_string(app.material.layers.size());
 			layer.texture = "textures/terrain/terrain_" + std::to_string(app.material.layers.size());
@@ -991,18 +1847,28 @@ namespace
 			app.activeLayer = static_cast<int>(app.material.layers.size()) - 1;
 			syncLayerBuffers(app);
 			reloadTextures(app);
+			app.dirty = true;
+			updateWindowTitle(app);
 		}
 		ImGui::SameLine();
 		ImGui::BeginDisabled(app.material.layers.size() <= 1);
 		if (ImGui::Button("Remove Layer"))
 		{
+			pushUndo(app);
+			app.terrain.removeLayer(app.activeLayer);
 			app.material.layers.erase(app.material.layers.begin() + app.activeLayer);
 			app.activeLayer = std::max(0, std::min(app.activeLayer, static_cast<int>(app.material.layers.size()) - 1));
 			syncLayerBuffers(app);
 			reloadTextures(app);
+			app.dirty = true;
+			updateWindowTitle(app);
 		}
 		ImGui::EndDisabled();
-		ImGui::InputText("Texture root", app.textureRoot, sizeof(app.textureRoot));
+		if (ImGui::InputText("Texture root", app.textureRoot, sizeof(app.textureRoot)))
+		{
+			app.dirty = true;
+			updateWindowTitle(app);
+		}
 		if (ImGui::Button("Reload Textures"))
 		{
 			reloadTextures(app);
@@ -1021,13 +1887,19 @@ namespace
 		ImGui::Text("Loaded textures: %d / %zu", loadedTextures, app.material.layers.size());
 
 		ImGui::SeparatorText("Terrain material export");
-		ImGui::InputText("Top shader", app.terrainTopShader, sizeof(app.terrainTopShader));
-		ImGui::InputText("Material root", app.materialOutputRoot, sizeof(app.materialOutputRoot));
-		ImGui::InputText("Shader folder", app.terrainShaderFolder, sizeof(app.terrainShaderFolder));
-		ImGui::InputText("Shader name", app.terrainShaderName, sizeof(app.terrainShaderName));
-		ImGui::InputText("Shader file", app.terrainShaderFile, sizeof(app.terrainShaderFile));
-		ImGui::InputText("Alphamap", app.terrainAlphamap, sizeof(app.terrainAlphamap));
-		ImGui::Checkbox("Write alphamap + shader", &app.writeMaterialFiles);
+		bool exportFieldsChanged = false;
+		exportFieldsChanged |= ImGui::InputText("Top shader", app.terrainTopShader, sizeof(app.terrainTopShader));
+		exportFieldsChanged |= ImGui::InputText("Material root", app.materialOutputRoot, sizeof(app.materialOutputRoot));
+		exportFieldsChanged |= ImGui::InputText("Shader folder", app.terrainShaderFolder, sizeof(app.terrainShaderFolder));
+		exportFieldsChanged |= ImGui::InputText("Shader name", app.terrainShaderName, sizeof(app.terrainShaderName));
+		exportFieldsChanged |= ImGui::InputText("Shader file", app.terrainShaderFile, sizeof(app.terrainShaderFile));
+		exportFieldsChanged |= ImGui::InputText("Alphamap", app.terrainAlphamap, sizeof(app.terrainAlphamap));
+		exportFieldsChanged |= ImGui::Checkbox("Write alphamap + shader", &app.writeMaterialFiles);
+		if (exportFieldsChanged)
+		{
+			app.dirty = true;
+			updateWindowTitle(app);
+		}
 		if (ImGui::Button("Export Terrain Map..."))
 		{
 			exportTerrain(app);
@@ -1111,6 +1983,7 @@ int main(int argc, char** argv)
 	reloadTextures(app);
 	app.status = "Ready. Open a reference map to begin.";
 	fitCamera(app);
+	updateWindowTitle(app);
 
 	IMGUI_CHECKVERSION();
 	ImGui::CreateContext();
@@ -1156,6 +2029,11 @@ int main(int argc, char** argv)
 		}
 	}
 
+	if (mapArgument.empty())
+	{
+		recoverAutosave(app);
+	}
+
 	if (!mapArgument.empty())
 	{
 		std::string error;
@@ -1197,10 +2075,11 @@ int main(int argc, char** argv)
 		while (SDL_PollEvent(&event))
 		{
 			ImGui_ImplSDL2_ProcessEvent(&event);
-			if (event.type == SDL_QUIT ||
-			    (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE))
+			if (!app.quit &&
+			    (event.type == SDL_QUIT ||
+			     (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE)))
 			{
-				app.quit = true;
+				requestQuit(app);
 			}
 		}
 
@@ -1208,6 +2087,7 @@ int main(int argc, char** argv)
 		ImGui_ImplSDL2_NewFrame();
 		ImGui::NewFrame();
 
+		handleShortcuts(app, io);
 		drawUI(app);
 		handleViewportInput(app, io);
 

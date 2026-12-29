@@ -1,0 +1,569 @@
+#include "easygen/core/project.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <fstream>
+#include <limits>
+#include <utility>
+#include <vector>
+
+namespace easygen
+{
+	namespace
+	{
+		constexpr char kAppName[8] = { 'E', 'A', 'S', 'Y', 'G', 'E', 'N', '\0' };
+		constexpr float kVersion = 2.0f;
+		constexpr char kMagic[4] = { 'E', 'G', 'P', '2' };
+		constexpr std::size_t kMaxString = 4096;
+		constexpr std::uint32_t kMaxVertices = 4u * 1024u * 1024u;
+
+		template <typename T>
+		void writePod(std::ostream& out, const T& value)
+		{
+			out.write(reinterpret_cast<const char*>(&value), sizeof(T));
+		}
+
+		template <typename T>
+		bool readPod(std::istream& in, T& value)
+		{
+			in.read(reinterpret_cast<char*>(&value), sizeof(T));
+			return static_cast<bool>(in);
+		}
+
+		void writeBool(std::ostream& out, bool value)
+		{
+			const std::uint8_t byte = value ? 1 : 0;
+			writePod(out, byte);
+		}
+
+		bool readBool(std::istream& in, bool& value)
+		{
+			std::uint8_t byte = 0;
+			if (!readPod(in, byte))
+			{
+				return false;
+			}
+			value = byte != 0;
+			return true;
+		}
+
+		void writeString(std::ostream& out, const std::string& value)
+		{
+			const std::uint32_t size = static_cast<std::uint32_t>(value.size());
+			writePod(out, size);
+			if (size != 0)
+			{
+				out.write(value.data(), static_cast<std::streamsize>(size));
+			}
+		}
+
+		bool readString(std::istream& in, std::string& value)
+		{
+			std::uint32_t size = 0;
+			if (!readPod(in, size) || size > kMaxString)
+			{
+				return false;
+			}
+			value.resize(size);
+			if (size != 0)
+			{
+				in.read(value.data(), static_cast<std::streamsize>(size));
+			}
+			return static_cast<bool>(in);
+		}
+
+		bool finite(double value)
+		{
+			return std::isfinite(value);
+		}
+
+		void writeSettings(std::ostream& out, const ProjectSettings& settings)
+		{
+			writePod(out, settings.activeLayer);
+			writeString(out, settings.referencePath);
+			writeString(out, settings.textureRoot);
+			writeString(out, settings.terrainTopShader);
+			writeString(out, settings.terrainShaderFolder);
+			writeString(out, settings.terrainShaderName);
+			writeString(out, settings.terrainShaderFile);
+			writeString(out, settings.materialOutputRoot);
+			writeString(out, settings.terrainAlphamap);
+			writeBool(out, settings.writeMaterialFiles);
+			writeBool(out, settings.texturedPreview);
+			writeBool(out, settings.terrainWireframe);
+			writeBool(out, settings.showReference);
+			writeBool(out, settings.referenceWireframe);
+			writeBool(out, settings.hideUtility);
+			writePod(out, settings.referenceOpacity);
+			writePod(out, settings.brushRadius);
+			writePod(out, settings.brushStrength);
+			writePod(out, settings.flySpeed);
+			writePod(out, settings.sculptTool);
+			writePod(out, settings.textureScale);
+			writePod(out, settings.heightmapMin);
+			writePod(out, settings.heightmapMax);
+			writePod(out, settings.cameraX);
+			writePod(out, settings.cameraY);
+			writePod(out, settings.cameraZ);
+			writePod(out, settings.cameraYaw);
+			writePod(out, settings.cameraPitch);
+			writePod(out, settings.cameraFov);
+		}
+
+		bool readSettings(std::istream& in, ProjectSettings& settings)
+		{
+			if (!readPod(in, settings.activeLayer) ||
+			    !readString(in, settings.referencePath) ||
+			    !readString(in, settings.textureRoot) ||
+			    !readString(in, settings.terrainTopShader) ||
+			    !readString(in, settings.terrainShaderFolder) ||
+			    !readString(in, settings.terrainShaderName) ||
+			    !readString(in, settings.terrainShaderFile) ||
+			    !readString(in, settings.materialOutputRoot) ||
+			    !readString(in, settings.terrainAlphamap) ||
+			    !readBool(in, settings.writeMaterialFiles) ||
+			    !readBool(in, settings.texturedPreview) ||
+			    !readBool(in, settings.terrainWireframe) ||
+			    !readBool(in, settings.showReference) ||
+			    !readBool(in, settings.referenceWireframe) ||
+			    !readBool(in, settings.hideUtility) ||
+			    !readPod(in, settings.referenceOpacity) ||
+			    !readPod(in, settings.brushRadius) ||
+			    !readPod(in, settings.brushStrength) ||
+			    !readPod(in, settings.flySpeed) ||
+			    !readPod(in, settings.sculptTool) ||
+			    !readPod(in, settings.textureScale) ||
+			    !readPod(in, settings.heightmapMin) ||
+			    !readPod(in, settings.heightmapMax) ||
+			    !readPod(in, settings.cameraX) ||
+			    !readPod(in, settings.cameraY) ||
+			    !readPod(in, settings.cameraZ) ||
+			    !readPod(in, settings.cameraYaw) ||
+			    !readPod(in, settings.cameraPitch) ||
+			    !readPod(in, settings.cameraFov))
+			{
+				return false;
+			}
+			return finite(settings.referenceOpacity) && finite(settings.brushRadius) &&
+			       finite(settings.brushStrength) && finite(settings.flySpeed) &&
+			       finite(settings.textureScale) && finite(settings.heightmapMin) &&
+			       finite(settings.heightmapMax) && finite(settings.cameraX) &&
+			       finite(settings.cameraY) && finite(settings.cameraZ) &&
+			       finite(settings.cameraYaw) && finite(settings.cameraPitch) &&
+			       finite(settings.cameraFov);
+		}
+
+		bool loadLegacyProject(std::istream& in, Project& project, std::string& error)
+		{
+			bool            haveGrid = false;
+			bool            haveMaterial = false;
+			int             cellsX = 0;
+			int             cellsY = 0;
+			float           widthX = 0.0f;
+			float           widthY = 0.0f;
+			float           originX = 0.0f;
+			float           originY = 0.0f;
+			float           originZ = 0.0f;
+			std::vector<float>   heights;
+			std::vector<std::int32_t> alpha;
+			TerrainMaterial material;
+
+			while (true)
+			{
+				char name[32]{};
+				std::int32_t blockSize = 0;
+				in.read(name, sizeof(name));
+				if (in.gcount() == 0)
+				{
+					break;
+				}
+				if (!in || in.gcount() != static_cast<std::streamsize>(sizeof(name)) || !readPod(in, blockSize) || blockSize < 0)
+				{
+					error = "corrupted legacy project";
+					return false;
+				}
+				const std::streampos blockStart = in.tellg();
+				if (blockStart < 0)
+				{
+					error = "corrupted legacy project";
+					return false;
+				}
+				const std::streampos blockEnd = blockStart + static_cast<std::streamoff>(blockSize);
+				const std::string blockName(name);
+
+				if (blockName == "GRID")
+				{
+					if (blockSize < 28 || !readPod(in, cellsX) || !readPod(in, cellsY) ||
+					    !readPod(in, widthX) || !readPod(in, widthY) ||
+					    !readPod(in, originX) || !readPod(in, originY) || !readPod(in, originZ))
+					{
+						error = "corrupted legacy terrain block";
+						return false;
+					}
+					if (cellsX < 1 || cellsY < 1 || cellsX > 1024 || cellsY > 1024 ||
+					    !finite(widthX) || !finite(widthY) || !finite(originX) || !finite(originY) || !finite(originZ) ||
+					    widthX <= 0.0f || widthY <= 0.0f)
+					{
+						error = "invalid legacy terrain block";
+						return false;
+					}
+					const std::size_t vertexCount = (static_cast<std::size_t>(cellsX) + 1) * (static_cast<std::size_t>(cellsY) + 1);
+					if (vertexCount > kMaxVertices ||
+					    blockSize < 28 + static_cast<std::int64_t>(vertexCount) * 8)
+					{
+						error = "invalid legacy terrain size";
+						return false;
+					}
+					heights.resize(vertexCount);
+					alpha.resize(vertexCount);
+					for (float& height : heights)
+					{
+						if (!readPod(in, height) || !finite(height))
+						{
+							error = "invalid legacy terrain heights";
+							return false;
+						}
+					}
+					for (std::int32_t& index : alpha)
+					{
+						if (!readPod(in, index) || index < 0 || index > 255)
+						{
+							error = "invalid legacy alphamap";
+							return false;
+						}
+					}
+					haveGrid = true;
+				}
+				else if (blockName == "ALPHAMAPMAN")
+				{
+					std::int32_t layerCount = 0;
+					if (blockSize < 4 || !readPod(in, layerCount) || layerCount < 1 || layerCount > 256 ||
+					    blockSize < 4 + layerCount * 259)
+					{
+						error = "invalid legacy material block";
+						return false;
+					}
+					material.layers.resize(layerCount);
+					for (int i = 0; i < layerCount; ++i)
+					{
+						std::uint32_t color = 0;
+						char          filename[255]{};
+						if (!readPod(in, color) || !in.read(filename, sizeof(filename)))
+						{
+							error = "truncated legacy material block";
+							return false;
+						}
+						TerrainLayer& layer = material.layers[static_cast<std::size_t>(i)];
+						layer.name = "Layer " + std::to_string(i);
+						layer.color = {
+							static_cast<float>(color & 0xFF) / 255.0f,
+							static_cast<float>((color >> 8) & 0xFF) / 255.0f,
+							static_cast<float>((color >> 16) & 0xFF) / 255.0f
+						};
+						std::string texture(filename);
+						const std::size_t null = texture.find('\0');
+						if (null != std::string::npos)
+						{
+							texture.resize(null);
+						}
+						std::replace(texture.begin(), texture.end(), '\\', '/');
+						layer.texture = texture;
+					}
+					haveMaterial = true;
+				}
+
+				in.seekg(blockEnd);
+				if (!in)
+				{
+					error = "truncated legacy project";
+					return false;
+				}
+			}
+
+			if (!haveGrid)
+			{
+				error = "legacy project has no terrain block";
+				return false;
+			}
+
+			int               maxAlpha = 0;
+			for (const std::int32_t index : alpha)
+			{
+				maxAlpha = std::max(maxAlpha, static_cast<int>(index));
+			}
+			if (!haveMaterial)
+			{
+				material = defaultTerrainMaterial();
+			}
+			while (material.layers.size() <= static_cast<std::size_t>(maxAlpha) && material.layers.size() < 256)
+			{
+				const std::size_t index = material.layers.size();
+				TerrainLayer     layer;
+				layer.name = "Layer " + std::to_string(index);
+				layer.texture = "textures/terrain/terrain_" + std::to_string(index);
+				material.layers.push_back(layer);
+			}
+			if (material.layers.size() <= static_cast<std::size_t>(maxAlpha))
+			{
+				error = "legacy project uses more than 256 layers";
+				return false;
+			}
+			for (std::size_t i = 0; i < material.layers.size(); ++i)
+			{
+				if (material.layers[i].texture.empty())
+				{
+					material.layers[i].texture = "textures/terrain/terrain_" + std::to_string(i);
+				}
+			}
+
+			Terrain terrain;
+			terrain.reset(cellsX, cellsY, originX, originY, originX + widthX, originY + widthY, 0.0);
+			for (int y = 0; y <= cellsY; ++y)
+			{
+				for (int x = 0; x <= cellsX; ++x)
+				{
+					const std::size_t index = static_cast<std::size_t>(y) * (static_cast<std::size_t>(cellsX) + 1) + static_cast<std::size_t>(x);
+					terrain.setHeight(x, y, heights[index]);
+					terrain.setLayer(x, y, alpha[index]);
+				}
+			}
+			terrain.clearDirty();
+			project.terrain = terrain;
+			project.material = material;
+			project.settings = ProjectSettings{};
+			return true;
+		}
+	}
+
+	bool saveProject(const Project& project, const std::string& path, std::string& error)
+	{
+		if (!project.terrain.valid())
+		{
+			error = "terrain is not initialized";
+			return false;
+		}
+		if (project.material.layers.empty() || project.material.layers.size() > 256)
+		{
+			error = "project material has an invalid layer count";
+			return false;
+		}
+
+		std::ofstream out(path, std::ios::binary | std::ios::trunc);
+		if (!out)
+		{
+			error = "cannot open project: " + path;
+			return false;
+		}
+
+		out.write(kAppName, sizeof(kAppName));
+		writePod(out, kVersion);
+		out.write(kMagic, sizeof(kMagic));
+
+		const std::int32_t cellsX = project.terrain.cellsX();
+		const std::int32_t cellsY = project.terrain.cellsY();
+		writePod(out, cellsX);
+		writePod(out, cellsY);
+		writePod(out, project.terrain.minX());
+		writePod(out, project.terrain.minY());
+		writePod(out, project.terrain.maxX());
+		writePod(out, project.terrain.maxY());
+
+		const std::uint32_t vertexCount = static_cast<std::uint32_t>(project.terrain.verticesX() * project.terrain.verticesY());
+		writePod(out, vertexCount);
+		for (int y = 0; y <= project.terrain.cellsY(); ++y)
+		{
+			for (int x = 0; x <= project.terrain.cellsX(); ++x)
+			{
+				writePod(out, project.terrain.heightAt(x, y));
+			}
+		}
+		writePod(out, vertexCount);
+		for (int y = 0; y <= project.terrain.cellsY(); ++y)
+		{
+			for (int x = 0; x <= project.terrain.cellsX(); ++x)
+			{
+				const std::int32_t layer = project.terrain.layerAt(x, y);
+				writePod(out, layer);
+			}
+		}
+
+		const std::uint32_t layerCount = static_cast<std::uint32_t>(project.material.layers.size());
+		writePod(out, layerCount);
+		for (const TerrainLayer& layer : project.material.layers)
+		{
+			writeString(out, layer.name);
+			writeString(out, layer.texture);
+			writePod(out, layer.color[0]);
+			writePod(out, layer.color[1]);
+			writePod(out, layer.color[2]);
+			writePod(out, layer.width);
+			writePod(out, layer.height);
+		}
+
+		writeSettings(out, project.settings);
+		if (!out)
+		{
+			error = "failed while writing project: " + path;
+			return false;
+		}
+		return true;
+	}
+
+	bool loadProject(Project& project, const std::string& path, std::string& error)
+	{
+		std::ifstream in(path, std::ios::binary);
+		if (!in)
+		{
+			error = "cannot open project: " + path;
+			return false;
+		}
+
+		char appName[8]{};
+		float version = 0.0f;
+		char magic[4]{};
+		in.read(appName, sizeof(appName));
+		if (!readPod(in, version))
+		{
+			error = "truncated project file: " + path;
+			return false;
+		}
+		if (std::strncmp(appName, "EASYGEN", 7) != 0)
+		{
+			error = "not an EasyGen project: " + path;
+			return false;
+		}
+		if (std::fabs(version - 1.4f) < 0.001f)
+		{
+			Project legacy;
+			if (!loadLegacyProject(in, legacy, error))
+			{
+				return false;
+			}
+			project = std::move(legacy);
+			return true;
+		}
+		if (std::fabs(version - kVersion) > 0.001f)
+		{
+			error = "legacy EasyGen project version " + std::to_string(version) + " is not supported";
+			return false;
+		}
+		if (!in.read(magic, sizeof(magic)))
+		{
+			error = "truncated project file: " + path;
+			return false;
+		}
+		if (std::memcmp(magic, kMagic, sizeof(kMagic)) != 0)
+		{
+			error = "invalid project header: " + path;
+			return false;
+		}
+
+		std::int32_t cellsX = 0;
+		std::int32_t cellsY = 0;
+		double minX = 0.0;
+		double minY = 0.0;
+		double maxX = 0.0;
+		double maxY = 0.0;
+		if (!readPod(in, cellsX) || !readPod(in, cellsY) ||
+		    !readPod(in, minX) || !readPod(in, minY) || !readPod(in, maxX) || !readPod(in, maxY))
+		{
+			error = "truncated project terrain: " + path;
+			return false;
+		}
+		if (cellsX < 1 || cellsY < 1 || cellsX > 1024 || cellsY > 1024 ||
+		    !finite(minX) || !finite(minY) || !finite(maxX) || !finite(maxY) || maxX <= minX || maxY <= minY)
+		{
+			error = "invalid project terrain: " + path;
+			return false;
+		}
+
+		const std::size_t expected = (static_cast<std::size_t>(cellsX) + 1) * (static_cast<std::size_t>(cellsY) + 1);
+		std::uint32_t vertexCount = 0;
+		if (!readPod(in, vertexCount) || vertexCount != expected || vertexCount > kMaxVertices)
+		{
+			error = "invalid project vertex count: " + path;
+			return false;
+		}
+		std::vector<double> heights(vertexCount);
+		for (double& height : heights)
+		{
+			if (!readPod(in, height) || !finite(height))
+			{
+				error = "invalid project height data: " + path;
+				return false;
+			}
+		}
+
+		std::uint32_t alphaCount = 0;
+		if (!readPod(in, alphaCount) || alphaCount != vertexCount)
+		{
+			error = "invalid project alphamap size: " + path;
+			return false;
+		}
+		std::vector<std::int32_t> alpha(alphaCount);
+		for (std::int32_t& index : alpha)
+		{
+			if (!readPod(in, index) || index < 0 || index > 255)
+			{
+				error = "invalid project alphamap data: " + path;
+				return false;
+			}
+		}
+
+		std::uint32_t layerCount = 0;
+		if (!readPod(in, layerCount) || layerCount == 0 || layerCount > 256)
+		{
+			error = "invalid project material: " + path;
+			return false;
+		}
+		TerrainMaterial material;
+		material.layers.resize(layerCount);
+		for (TerrainLayer& layer : material.layers)
+		{
+			if (!readString(in, layer.name) || !readString(in, layer.texture) ||
+			    !readPod(in, layer.color[0]) || !readPod(in, layer.color[1]) || !readPod(in, layer.color[2]) ||
+			    !readPod(in, layer.width) || !readPod(in, layer.height) ||
+			    !finite(layer.color[0]) || !finite(layer.color[1]) || !finite(layer.color[2]) ||
+			    layer.width <= 0 || layer.height <= 0)
+			{
+				error = "invalid project material: " + path;
+				return false;
+			}
+		}
+		for (const std::int32_t index : alpha)
+		{
+			if (index >= static_cast<std::int32_t>(layerCount))
+			{
+				error = "project alphamap references a missing layer: " + path;
+				return false;
+			}
+		}
+
+		ProjectSettings settings;
+		if (!readSettings(in, settings))
+		{
+			error = "invalid project settings: " + path;
+			return false;
+		}
+
+		Terrain terrain;
+		terrain.reset(cellsX, cellsY, minX, minY, maxX, maxY, 0.0);
+		std::size_t index = 0;
+		for (int y = 0; y <= cellsY; ++y)
+		{
+			for (int x = 0; x <= cellsX; ++x, ++index)
+			{
+				terrain.setHeight(x, y, heights[index]);
+				terrain.setLayer(x, y, alpha[index]);
+			}
+		}
+		terrain.clearDirty();
+
+		project.terrain = terrain;
+		project.material = material;
+		project.settings = settings;
+		return true;
+	}
+}

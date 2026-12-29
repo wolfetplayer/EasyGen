@@ -64,6 +64,7 @@ namespace easygen
 		void   setBaseHeight(double height);
 		int    layerAt(int x, int y) const;
 		void   setLayer(int x, int y, int layer);
+		void   removeLayer(int layer);
 		void   paintLayer(const Vec3& hit, double radius, int layer);
 		bool   raycast(const Ray& ray, Vec3& hit) const;
 		void   sculpt(const Vec3& hit, double radius, double strength, SculptTool tool, double deltaSeconds);

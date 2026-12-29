@@ -28,6 +28,8 @@ ctest --preset mingw-debug
 
 For a release build use `mingw-release` in place of `mingw-debug`.
 
+The MinGW build copies `SDL2.dll`, `zlib1.dll`, `libwinpthread-1.dll`, `libgcc_s_seh-1.dll` and `libstdc++-6.dll` next to the executables, so the editor and CLI can be launched without adding MSYS2 to `PATH`.
+
 Report a map's contents:
 
 ```sh
@@ -53,6 +55,9 @@ The editor loads the map's brush and patch geometry, tessellates it for renderin
 - terrain raise, lower, smooth and flatten sculpting
 - per-vertex layer painting with an editable palette and per-layer texture paths
 - texture lookup from loose files or `.pk3` archives, with blended textured terrain preview
+- `.egn` project save/open with undo/redo, unsaved-change prompts and 30-second autosave recovery
+- legacy EasyGen 1.4 `.egn` project import for terrain, alphamap and material layers
+- BMP heightmap import/export and standalone PCX alphamap import/export
 - terrain-only `.map` export plus PCX alphamap, generated metashader and vertex-remap keys
 - optional `sv_barn.map` integration tests
 
@@ -66,9 +71,9 @@ build/mingw-debug/app/easygen.exe --map "C:/path/to/sv_barn.map" \
 
 The layer texture paths and texture root can also be edited in the panel. Use `Paint Layer` as the tool, select a layer, and left-drag to paint it. The terrain material export writes the `.map`, the PCX alphamap and the `.shader` file; the top faces use `common/terrain` so q3map2 applies the generated metashaders from the alphamap.
 
-Controls: `WASD`/arrows fly, `Q`/`E` or `PageUp`/`PageDown` move down/up, right-drag looks, middle-drag pans, wheel moves forward/back, `Shift` flies faster, `Ctrl` flies slower, left-drag sculpts or paints depending on the selected tool. Fly speed is adjustable in the panel.
+Controls: `WASD`/arrows fly, `Q`/`E` or `PageUp`/`PageDown` move down/up, right-drag looks, middle-drag pans, wheel moves forward/back, `Shift` flies faster, `Ctrl` flies slower, left-drag sculpts or paints depending on the selected tool. `Ctrl+Z`/`Ctrl+Y` undo and redo; `Ctrl+S` saves the project. Fly speed is adjustable in the panel.
 
-Phase 2 limits: `misc_model`/`misc_gamemodel` entities are counted but not rendered; reference-to-terrain snapping and building-footprint tools are not implemented yet; the generated shaders use the standard EasyGen templates, not the q3map2 template variant; undo/autosave/project format and the compile pipeline are still pending.
+Phase 2 limits: `misc_model`/`misc_gamemodel` entities are counted but not rendered; reference-to-terrain snapping and building-footprint tools are not implemented yet; the generated shaders use the standard EasyGen templates, not the q3map2 template variant; the compile pipeline is still pending.
 
 To include the optional real-map integration test:
 
@@ -85,7 +90,7 @@ cmake -S legacy -B build/legacy -G "Visual Studio 18 2026" -A Win32
 cmake --build build/legacy --config Release
 ```
 
-Phases 1-2 cover the portable map reader, CLI, tessellation, reference editor, terrain sculpting and layer painting, texture preview, PCX/metashader export and tests. Reference alignment tools, model rendering and the compile pipeline are the next phases.
+Phases 1-2 cover the portable map reader, CLI, tessellation, reference editor, terrain sculpting and layer painting, texture preview, project persistence, heightmap/alphamap I/O, PCX/metashader export and tests. Reference alignment tools, model rendering and the compile pipeline are the next phases.
 
 Dear ImGui 1.92 is vendored under `third_party/imgui` under its MIT license. `stb_image` is vendored under `third_party/stb`.
 

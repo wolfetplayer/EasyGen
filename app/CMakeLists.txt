@@ -16,8 +16,10 @@ target_link_libraries(easygen PRIVATE
 if(MSVC)
 	target_compile_options(easygen PRIVATE /W4)
 else()
-	target_compile_options(easygen PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_options(easygen PRIVATE -Wall -Wextra -Wpedantic)
 endif()
+
+easygen_copy_runtime_dlls(easygen)
 
 if(MINGW)
 	target_link_options(easygen PRIVATE -static-libgcc -static-libstdc++)

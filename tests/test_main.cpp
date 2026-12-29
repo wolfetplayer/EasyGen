@@ -1,11 +1,15 @@
 #include "easygen/core/map_parser.hpp"
 #include "easygen/core/map_report.hpp"
 #include "easygen/core/math.hpp"
+#include "easygen/core/image_io.hpp"
+#include "easygen/core/project.hpp"
 #include "easygen/core/reference_mesh.hpp"
 #include "easygen/core/terrain.hpp"
 #include "easygen/core/texture_library.hpp"
 
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -296,6 +300,197 @@ namespace
 		check(hasRed, "texture red pixel", __LINE__);
 		std::filesystem::remove_all(root);
 	}
+
+	void testHeightmap()
+	{
+		easygen::Terrain terrain;
+		terrain.reset(3, 2, 0.0, 0.0, 384.0, 256.0, 0.0);
+		for (int y = 0; y <= terrain.cellsY(); ++y)
+		{
+			for (int x = 0; x <= terrain.cellsX(); ++x)
+			{
+				terrain.setHeight(x, y, -32.0 + static_cast<double>(x * 17 + y * 23));
+			}
+		}
+
+		const std::filesystem::path path = std::filesystem::temp_directory_path() / "easygen-heightmap-test.bmp";
+		std::string error;
+		check(easygen::exportHeightmapBmp(terrain, path.string(), -64.0, 128.0, error), "heightmap export", __LINE__);
+		const std::vector<unsigned char> bytes = readBinary(path);
+		check(bytes.size() > 54 && bytes[0] == 'B' && bytes[1] == 'M', "heightmap BMP header", __LINE__);
+
+		easygen::Terrain imported;
+		imported.reset(3, 2, 0.0, 0.0, 384.0, 256.0, 0.0);
+		easygen::HeightmapImportOptions options;
+		options.minHeight = -64.0;
+		options.maxHeight = 128.0;
+		check(easygen::importHeightmapBmp(imported, path.string(), options, error), "heightmap import", __LINE__);
+		for (int y = 0; y <= terrain.cellsY(); ++y)
+		{
+			for (int x = 0; x <= terrain.cellsX(); ++x)
+			{
+				check(std::fabs(terrain.heightAt(x, y) - imported.heightAt(x, y)) < 1.0, "heightmap roundtrip", __LINE__);
+			}
+		}
+
+		easygen::Terrain resized;
+		resized.reset(1, 1, 0.0, 0.0, 100.0, 100.0, 0.0);
+		options.resizeToImage = true;
+		check(easygen::importHeightmapBmp(resized, path.string(), options, error), "heightmap resize import", __LINE__);
+		check(resized.cellsX() == 3 && resized.cellsY() == 2, "heightmap resize dimensions", __LINE__);
+		std::filesystem::remove(path);
+	}
+
+	void testAlphamap()
+	{
+		easygen::Terrain terrain;
+		terrain.reset(2, 1, 0.0, 0.0, 256.0, 128.0, 0.0);
+		easygen::TerrainMaterial material;
+		material.layers.resize(2);
+		material.layers[0].name = "Ground";
+		material.layers[0].texture = "textures/test/ground";
+		material.layers[0].color = { 1.0f, 0.0f, 0.0f };
+		material.layers[1].name = "Rock";
+		material.layers[1].texture = "textures/test/rock";
+		material.layers[1].color = { 0.0f, 1.0f, 0.0f };
+		terrain.setLayer(0, 0, 0);
+		terrain.setLayer(1, 0, 1);
+		terrain.setLayer(2, 0, 0);
+		terrain.setLayer(0, 1, 1);
+		terrain.setLayer(1, 1, 1);
+		terrain.setLayer(2, 1, 0);
+
+		const std::filesystem::path path = std::filesystem::temp_directory_path() / "easygen-alphamap-test.pcx";
+		std::string error;
+		check(easygen::exportAlphamapPcx(terrain, material, path.string(), error), "alphamap export", __LINE__);
+
+		easygen::Terrain importedTerrain;
+		importedTerrain.reset(2, 1, 0.0, 0.0, 256.0, 128.0, 0.0);
+		easygen::TerrainMaterial importedMaterial;
+		importedMaterial.layers.resize(2);
+		check(easygen::importAlphamapPcx(importedTerrain, importedMaterial, path.string(), 8, error), "alphamap import", __LINE__);
+		for (int y = 0; y <= terrain.cellsY(); ++y)
+		{
+			for (int x = 0; x <= terrain.cellsX(); ++x)
+			{
+				check(terrain.layerAt(x, y) == importedTerrain.layerAt(x, y), "alphamap roundtrip", __LINE__);
+			}
+		}
+		check(std::fabs(importedMaterial.layers[0].color[0] - 1.0f) < 0.01f, "alphamap palette red", __LINE__);
+		check(std::fabs(importedMaterial.layers[1].color[1] - 1.0f) < 0.01f, "alphamap palette green", __LINE__);
+		std::filesystem::remove(path);
+	}
+
+	void testProject()
+	{
+		easygen::Project project;
+		project.terrain.reset(2, 2, -128.0, -128.0, 128.0, 128.0, 0.0);
+		project.terrain.setHeight(1, 1, 24.0);
+		project.terrain.setLayer(2, 2, 1);
+		project.material.layers.resize(2);
+		project.material.layers[0].name = "Ground";
+		project.material.layers[0].texture = "textures/test/ground";
+		project.material.layers[0].color = { 0.25f, 0.5f, 0.75f };
+		project.material.layers[1].name = "Rock";
+		project.material.layers[1].texture = "textures/test/rock";
+		project.settings.activeLayer = 1;
+		project.settings.referencePath = "maps/test.map";
+		project.settings.textureRoot = "C:/game";
+		project.settings.terrainTopShader = "common/terrain";
+		project.settings.brushRadius = 321.0f;
+		project.settings.cameraYaw = 1.25;
+
+		const std::filesystem::path path = std::filesystem::temp_directory_path() / "easygen-project-test.egn";
+		std::string error;
+		check(easygen::saveProject(project, path.string(), error), "project save", __LINE__);
+		easygen::Project loaded;
+		check(easygen::loadProject(loaded, path.string(), error), "project load", __LINE__);
+		check(loaded.terrain.cellsX() == 2 && loaded.terrain.cellsY() == 2, "project terrain dimensions", __LINE__);
+		check(std::fabs(loaded.terrain.heightAt(1, 1) - 24.0) < 1e-6, "project height", __LINE__);
+		check(loaded.terrain.layerAt(2, 2) == 1, "project alpha", __LINE__);
+		check(loaded.material.layers.size() == 2, "project material layers", __LINE__);
+		check(loaded.material.layers[1].texture == "textures/test/rock", "project texture", __LINE__);
+		check(loaded.settings.activeLayer == 1, "project active layer", __LINE__);
+		check(loaded.settings.referencePath == "maps/test.map", "project reference", __LINE__);
+		check(std::fabs(loaded.settings.cameraYaw - 1.25) < 1e-6, "project camera", __LINE__);
+		std::filesystem::remove(path);
+	}
+
+	void testLegacyProject()
+	{
+		const std::filesystem::path path = std::filesystem::temp_directory_path() / "easygen-legacy-project-test.egn";
+		std::ofstream out(path, std::ios::binary);
+		const char appName[8] = { 'E', 'A', 'S', 'Y', 'G', 'E', 'N', '\0' };
+		const float version = 1.4f;
+		out.write(appName, sizeof(appName));
+		out.write(reinterpret_cast<const char*>(&version), sizeof(version));
+
+		auto writeBlock = [&](const char* name, const std::vector<unsigned char>& data) {
+			char blockName[32]{};
+			std::strncpy(blockName, name, sizeof(blockName) - 1);
+			const std::int32_t size = static_cast<std::int32_t>(data.size());
+			out.write(blockName, sizeof(blockName));
+			out.write(reinterpret_cast<const char*>(&size), sizeof(size));
+			out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+		};
+		auto appendPod = [](std::vector<unsigned char>& data, const auto& value) {
+			const unsigned char* bytes = reinterpret_cast<const unsigned char*>(&value);
+			data.insert(data.end(), bytes, bytes + sizeof(value));
+		};
+
+		std::vector<unsigned char> alphaBlock;
+		const std::int32_t layers = 2;
+		appendPod(alphaBlock, layers);
+		const std::uint32_t colors[2] = { 0x000000FFu, 0x0000FF00u };
+		const char* textures[2] = { "ground.tga", "rock.tga" };
+		for (int i = 0; i < 2; ++i)
+		{
+			appendPod(alphaBlock, colors[i]);
+			char filename[255]{};
+			std::strncpy(filename, textures[i], sizeof(filename) - 1);
+			alphaBlock.insert(alphaBlock.end(), filename, filename + sizeof(filename));
+		}
+		writeBlock("ALPHAMAPMAN", alphaBlock);
+
+		std::vector<unsigned char> gridBlock;
+		const std::int32_t cellsX = 2;
+		const std::int32_t cellsY = 1;
+		const float widthX = 256.0f;
+		const float widthY = 128.0f;
+		const float originX = 0.0f;
+		const float originY = 0.0f;
+		const float originZ = 0.0f;
+		appendPod(gridBlock, cellsX);
+		appendPod(gridBlock, cellsY);
+		appendPod(gridBlock, widthX);
+		appendPod(gridBlock, widthY);
+		appendPod(gridBlock, originX);
+		appendPod(gridBlock, originY);
+		appendPod(gridBlock, originZ);
+		for (int i = 0; i < 6; ++i)
+		{
+			appendPod(gridBlock, static_cast<float>(i));
+		}
+		const std::int32_t alpha[6] = { 0, 1, 0, 1, 1, 0 };
+		for (const std::int32_t index : alpha)
+		{
+			appendPod(gridBlock, index);
+		}
+		gridBlock.insert(gridBlock.end(), 2 * 28 + 4, 0);
+		writeBlock("GRID", gridBlock);
+		out.close();
+
+		easygen::Project loaded;
+		std::string error;
+		check(easygen::loadProject(loaded, path.string(), error), "legacy project load", __LINE__);
+		check(loaded.terrain.cellsX() == 2 && loaded.terrain.cellsY() == 1, "legacy project dimensions", __LINE__);
+		check(std::fabs(loaded.terrain.heightAt(2, 1) - 5.0) < 1e-6, "legacy project height", __LINE__);
+		check(loaded.terrain.layerAt(1, 0) == 1, "legacy project alpha", __LINE__);
+		check(loaded.material.layers.size() == 2, "legacy project layers", __LINE__);
+		check(loaded.material.layers[1].texture == "rock.tga", "legacy project texture", __LINE__);
+		check(std::fabs(loaded.material.layers[0].color[0] - 1.0f) < 0.01f, "legacy project color", __LINE__);
+		std::filesystem::remove(path);
+	}
 }
 
 int main()
@@ -308,6 +503,10 @@ int main()
 	testReferenceMesh();
 	testTerrain();
 	testTextureLibrary();
+	testHeightmap();
+	testAlphamap();
+	testProject();
+	testLegacyProject();
 
 	if (failures != 0)
 	{

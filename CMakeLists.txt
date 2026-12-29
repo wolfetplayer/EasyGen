@@ -13,6 +13,28 @@ option(EASYGEN_BUILD_LEGACY_MFC "Build the legacy MFC application" OFF)
 
 find_package(ZLIB REQUIRED)
 
+function(easygen_copy_runtime_dlls target)
+	if(MINGW)
+		get_filename_component(_easygen_mingw_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+		set(_easygen_runtime_dlls
+			"${_easygen_mingw_bin}/zlib1.dll"
+			"${_easygen_mingw_bin}/libwinpthread-1.dll"
+			"${_easygen_mingw_bin}/libgcc_s_seh-1.dll"
+			"${_easygen_mingw_bin}/libgcc_s_dw2-1.dll"
+			"${_easygen_mingw_bin}/libstdc++-6.dll"
+		)
+		foreach(_easygen_dll IN LISTS _easygen_runtime_dlls)
+			if(EXISTS "${_easygen_dll}")
+				add_custom_command(TARGET ${target} POST_BUILD
+					COMMAND ${CMAKE_COMMAND} -E copy_if_different
+						"${_easygen_dll}"
+						"$<TARGET_FILE_DIR:${target}>"
+				)
+			endif()
+		endforeach()
+	endif()
+endfunction()
+
 add_subdirectory(core)
 
 if(EASYGEN_BUILD_CLI)

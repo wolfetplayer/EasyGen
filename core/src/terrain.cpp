@@ -314,6 +314,27 @@ namespace easygen
 		x = std::max(0, std::min(m_cellsX, x));
 		y = std::max(0, std::min(m_cellsY, y));
 		m_alpha[static_cast<std::size_t>(y) * static_cast<std::size_t>(m_cellsX + 1) + static_cast<std::size_t>(x)] = layer;
+		m_dirty = true;
+	}
+
+	void Terrain::removeLayer(int layer)
+	{
+		if (layer < 0 || m_alpha.empty())
+		{
+			return;
+		}
+		for (int& index : m_alpha)
+		{
+			if (index == layer)
+			{
+				index = 0;
+			}
+			else if (index > layer)
+			{
+				--index;
+			}
+		}
+		m_dirty = true;
 	}
 
 	void Terrain::paintLayer(const Vec3& hit, double radius, int layer)
@@ -337,6 +358,7 @@ namespace easygen
 				}
 			}
 		}
+		m_dirty = true;
 	}
 
 	bool Terrain::inBounds(double x, double y) const
