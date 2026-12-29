@@ -3,14 +3,19 @@ EasyGen
 
 Terrain generator for Quake 3 engine games, originally by Francesco Bancalà.
 
-## Portable build (Phase 1)
+## Portable build (Phases 1-2)
 
-The new portable core and CLI build with MSYS2 MinGW. The legacy MFC application is still available as an opt-in build.
+The new portable core, CLI and SDL2/ImGui editor build with MSYS2 MinGW. The legacy MFC application is still available as an opt-in build.
 
 Requirements:
 
 ```sh
-pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-make
+pacman -S --needed \
+  mingw-w64-x86_64-gcc \
+  mingw-w64-x86_64-cmake \
+  mingw-w64-x86_64-make \
+  mingw-w64-x86_64-SDL2 \
+  mingw-w64-x86_64-zlib
 ```
 
 Configure, build and test from the repository root:
@@ -28,9 +33,42 @@ Report a map's contents:
 ```sh
 build/mingw-debug/cli/easygen-cli.exe report path/to/map.map
 build/mingw-debug/cli/easygen-cli.exe report path/to/map.map --json
+build/mingw-debug/cli/easygen-cli.exe mesh path/to/map.map
 ```
 
 The reader currently handles classic plane brushes, `brushDef`, `brushDef2`, `brushDef3`, `patchDef2`, `patchDef3`, entity key/value pairs, comments and quoted strings. Unknown blocks are reported as warnings instead of being skipped silently.
+
+## Reference editor
+
+Launch the editor with a reference map:
+
+```sh
+build/mingw-debug/app/easygen.exe --map "C:/path/to/sv_barn.map"
+```
+
+The editor loads the map's brush and patch geometry, tessellates it for rendering, hides utility/sky surfaces by default, and fits an editable terrain grid to the reference's ground-level footprint. It currently supports:
+
+- reference layer visibility, wireframe, opacity and utility/sky filtering
+- manual terrain size: Width X/Y, Origin X/Y/Z and Cells X/Y, applied with `Apply Size`
+- terrain raise, lower, smooth and flatten sculpting
+- per-vertex layer painting with an editable palette and per-layer texture paths
+- texture lookup from loose files or `.pk3` archives, with blended textured terrain preview
+- terrain-only `.map` export plus PCX alphamap, generated metashader and vertex-remap keys
+- optional `sv_barn.map` integration tests
+
+For a map with textures in pk3 archives, point the editor at them:
+
+```sh
+build/mingw-debug/app/easygen.exe --map "C:/path/to/sv_barn.map" \
+  --texture-root "C:/path/to/Main" \
+  --layer-textures "wood/wood_m05a_usata,wood/wood_m05a_usata_dm,wood/wood_m19a,props/barrel_m01"
+```
+
+The layer texture paths and texture root can also be edited in the panel. Use `Paint Layer` as the tool, select a layer, and left-drag to paint it. The terrain material export writes the `.map`, the PCX alphamap and the `.shader` file; the top faces use `common/terrain` so q3map2 applies the generated metashaders from the alphamap.
+
+Controls: `WASD`/arrows fly, `Q`/`E` or `PageUp`/`PageDown` move down/up, right-drag looks, middle-drag pans, wheel moves forward/back, `Shift` flies faster, `Ctrl` flies slower, left-drag sculpts or paints depending on the selected tool. Fly speed is adjustable in the panel.
+
+Phase 2 limits: `misc_model`/`misc_gamemodel` entities are counted but not rendered; reference-to-terrain snapping and building-footprint tools are not implemented yet; the generated shaders use the standard EasyGen templates, not the q3map2 template variant; undo/autosave/project format and the compile pipeline are still pending.
 
 To include the optional real-map integration test:
 
@@ -47,7 +85,9 @@ cmake -S legacy -B build/legacy -G "Visual Studio 18 2026" -A Win32
 cmake --build build/legacy --config Release
 ```
 
-Phase 1 covers the portable map reader, import report, CLI and tests. The new UI, terrain core extraction, reference alignment tools and compile pipeline are the next phases.
+Phases 1-2 cover the portable map reader, CLI, tessellation, reference editor, terrain sculpting and layer painting, texture preview, PCX/metashader export and tests. Reference alignment tools, model rendering and the compile pipeline are the next phases.
+
+Dear ImGui 1.92 is vendored under `third_party/imgui` under its MIT license. `stb_image` is vendored under `third_party/stb`.
 
 NOTE
 ======
