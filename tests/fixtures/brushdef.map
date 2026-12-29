@@ -1,0 +1,22 @@
+{
+"classname" "worldspawn"
+{
+brushDef
+{
+( 0 0 0 ) ( 0 1 0 ) ( 1 0 0 ) ( ( 1 0 0 ) ( 0 1 0 ) ) common/terrain 0 0 0
+( 0 0 0 ) ( 1 0 0 ) ( 0 0 1 ) ( ( 1 0 0 ) ( 0 1 0 ) ) common/caulk 0 0 0
+}
+}
+{
+brushDef2
+{
+( 0 0 0 ) ( 0 1 0 ) ( 1 0 0 ) ( ( 1 0 0 ) ( 0 1 0 ) ) textures/test/terrain 0 0 0
+}
+}
+{
+brushDef3
+{
+( 0 0 0 ) ( 0 1 0 ) ( 1 0 0 ) ( ( 1 0 0 ) ( 0 1 0 ) ) textures/test/terrain 0 0 0
+}
+}
+}

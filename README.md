@@ -1,7 +1,53 @@
 EasyGen
 =======
 
-A full readme to come
+Terrain generator for Quake 3 engine games, originally by Francesco Bancalà.
+
+## Portable build (Phase 1)
+
+The new portable core and CLI build with MSYS2 MinGW. The legacy MFC application is still available as an opt-in build.
+
+Requirements:
+
+```sh
+pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-make
+```
+
+Configure, build and test from the repository root:
+
+```sh
+cmake --preset mingw-debug
+cmake --build --preset mingw-debug
+ctest --preset mingw-debug
+```
+
+For a release build use `mingw-release` in place of `mingw-debug`.
+
+Report a map's contents:
+
+```sh
+build/mingw-debug/cli/easygen-cli.exe report path/to/map.map
+build/mingw-debug/cli/easygen-cli.exe report path/to/map.map --json
+```
+
+The reader currently handles classic plane brushes, `brushDef`, `brushDef2`, `brushDef3`, `patchDef2`, `patchDef3`, entity key/value pairs, comments and quoted strings. Unknown blocks are reported as warnings instead of being skipped silently.
+
+To include the optional real-map integration test:
+
+```sh
+cmake --preset mingw-debug -DEASYGEN_SVBARN_MAP="C:/path/to/sv_barn.map"
+cmake --build --preset mingw-debug
+ctest --preset mingw-debug
+```
+
+The legacy MFC build is preserved under `legacy/` and requires MSVC with the MFC component installed:
+
+```sh
+cmake -S legacy -B build/legacy -G "Visual Studio 18 2026" -A Win32
+cmake --build build/legacy --config Release
+```
+
+Phase 1 covers the portable map reader, import report, CLI and tests. The new UI, terrain core extraction, reference alignment tools and compile pipeline are the next phases.
 
 NOTE
 ======

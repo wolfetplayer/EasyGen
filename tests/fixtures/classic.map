@@ -1,0 +1,45 @@
+// comment with { } and "quotes"
+{
+"classname" "worldspawn"
+"message" "classic { } test"
+// brush 0
+{
+( 0 0 0 ) ( 0 1 0 ) ( 1 0 0 ) common/terrain 0 0 0
+( 0 0 0 ) ( 1 0 0 ) ( 0 0 1 ) common/caulk 0 0 0
+( 0 0 0 ) ( 0 0 1 ) ( 0 1 0 ) common/caulk 0 0 0
+( 1 0 0 ) ( 0 1 0 ) ( 0 0 1 ) common/caulk 0 0 0
+}
+}
+{
+"classname" "func_group"
+"terrain" "1"
+"shader" "textures/test/terrain"
+"alphamap" "maps/test.pcx"
+"layers" "2"
+{
+( 0 0 0 ) ( 0 1 0 ) ( 1 0 0 ) textures/test/terrain 0 0 0
+( 0 0 0 ) ( 1 0 0 ) ( 0 0 1 ) common/caulk 0 0 0
+( 0 0 0 ) ( 0 0 1 ) ( 0 1 0 ) common/caulk 0 0 0
+( 1 0 0 ) ( 0 1 0 ) ( 0 0 1 ) common/caulk 0 0 0
+}
+}
+{
+"classname" "func_group"
+{
+patchDef2
+{
+props/barrel
+( 3 3 0 0 0 )
+(
+( ( 0 0 0 0 0 ) ( 1 0 0 1 0 ) ( 2 0 0 2 0 ) )
+( ( 0 1 0 0 1 ) ( 1 1 0 1 1 ) ( 2 1 0 2 1 ) )
+( ( 0 2 0 0 2 ) ( 1 2 0 1 2 ) ( 2 2 0 2 2 ) )
+)
+}
+}
+}
+{
+"classname" "misc_model"
+"origin" "10 20 30"
+"model" "models/test/barrel.md3"
+}
