@@ -57,7 +57,7 @@ The editor loads the map's brush and patch geometry, tessellates it for renderin
 - triangle diagonal swap, per-triangle exclusion and excluded-triangle overlay
 - procedural modifiers (hill, sphere, cone, noise, scale, level, smooth, terrace) with placement, Add/Compare/Replace modes and live preview
 - legacy `.mdf` modifier script loading with the documented opcodes and setup flags
-- per-vertex layer painting with an editable palette and per-layer texture paths
+- per-vertex layer painting with up to 256 layers, height posterization, an editable palette and a texture browser
 - texture lookup from loose files or `.pk3` archives, with blended textured terrain preview
 - MD3 model loading, placement, transform editing, rendering and `misc_model` export; reference map models are loaded automatically when found
 - `.egn` project save/open with undo/redo, unsaved-change prompts and 30-second autosave recovery
@@ -66,6 +66,7 @@ The editor loads the map's brush and patch geometry, tessellates it for renderin
 - existing terrain import from `.map` `func_group` terrain, including alphamap and shader texture lookup
 - terrain `.map` export with standard/q3map2/WolfET shader templates, editable shader preview, thin mesh, all-triangles, player start, Q3TA flags, gridsize, skybox and insert-into-existing options
 - PCX alphamap, generated metashader and vertex-remap keys
+- texture/flat/alphamap/wireframe views, quad/tri frames, culling, smooth shading, axes, steep-triangle overlay, player camera and a preferences dialog
 - optional `sv_barn.map` integration tests
 
 For a map with textures in pk3 archives, point the editor at them:

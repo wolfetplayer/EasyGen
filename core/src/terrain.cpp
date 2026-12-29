@@ -522,6 +522,50 @@ namespace easygen
 		return buildShader(terrain, material, base, shaderTemplate);
 	}
 
+	bool posterizeTerrain(Terrain& terrain, TerrainMaterial& material, int levels, std::string& error)
+	{
+		if (!terrain.valid())
+		{
+			error = "terrain is not initialized";
+			return false;
+		}
+		if (levels < 2 || levels > 256)
+		{
+			error = "posterize levels must be between 2 and 256";
+			return false;
+		}
+		const double minHeight = terrain.minHeight();
+		const double maxHeight = terrain.maxHeight();
+		if (maxHeight - minHeight < 1e-9)
+		{
+			error = "terrain has no height range to posterize";
+			return false;
+		}
+		const std::size_t oldCount = material.layers.size();
+		material.layers.resize(static_cast<std::size_t>(levels));
+		for (int i = 0; i < levels; ++i)
+		{
+			TerrainLayer& layer = material.layers[static_cast<std::size_t>(i)];
+			if (static_cast<std::size_t>(i) >= oldCount)
+			{
+				layer.name = "Level " + std::to_string(i);
+				layer.texture = "textures/terrain/terrain_" + std::to_string(i);
+				const float shade = levels > 1 ? 0.2f + 0.7f * static_cast<float>(i) / static_cast<float>(levels - 1) : 0.5f;
+				layer.color = { shade, shade, shade };
+			}
+		}
+		for (int y = 0; y <= terrain.cellsY(); ++y)
+		{
+			for (int x = 0; x <= terrain.cellsX(); ++x)
+			{
+				const double t = (terrain.heightAt(x, y) - minHeight) / (maxHeight - minHeight);
+				const int index = std::clamp(static_cast<int>(std::floor(t * static_cast<double>(levels))), 0, levels - 1);
+				terrain.setLayer(x, y, index);
+			}
+		}
+		return true;
+	}
+
 	void Terrain::reset(int cellsX, int cellsY, double minX, double minY, double maxX, double maxY, double baseHeight)
 	{
 		m_cellsX = std::max(1, cellsX);

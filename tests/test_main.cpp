@@ -485,6 +485,26 @@ namespace
 		scaled.translate(64.0, 32.0, 5.0);
 		check(std::fabs(scaled.minX() - 64.0) < 1e-6, "terrain translate x", __LINE__);
 		check(std::fabs(scaled.heightAt(0, 0) - 55.0) < 1e-6, "terrain translate z", __LINE__);
+
+		easygen::Terrain posterized;
+		posterized.reset(2, 2, 0.0, 0.0, 128.0, 128.0, 0.0);
+		for (int y = 0; y <= 2; ++y)
+		{
+			for (int x = 0; x <= 2; ++x)
+			{
+				posterized.setHeight(x, y, static_cast<double>((x + y) * 25));
+			}
+		}
+		easygen::TerrainMaterial posterizedMaterial;
+		posterizedMaterial.layers.resize(2);
+		std::string error;
+		check(easygen::posterizeTerrain(posterized, posterizedMaterial, 4, error), "posterize terrain", __LINE__);
+		check(posterizedMaterial.layers.size() == 4, "posterize layers", __LINE__);
+		check(posterized.layerAt(0, 0) == 0, "posterize low", __LINE__);
+		check(posterized.layerAt(2, 2) == 3, "posterize high", __LINE__);
+		check(easygen::posterizeTerrain(posterized, posterizedMaterial, 256, error), "posterize 256 layers", __LINE__);
+		check(posterizedMaterial.layers.size() == 256, "posterize 256 layer count", __LINE__);
+		check(posterized.layerAt(2, 2) == 255, "posterize 256 high", __LINE__);
 	}
 
 	void testModifiers()

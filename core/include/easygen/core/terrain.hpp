@@ -144,4 +144,5 @@ namespace easygen
 	bool exportAlphamapPcx(const Terrain& terrain, const TerrainMaterial& material, const std::string& path, std::string& error);
 	bool exportTerrainMaterial(const Terrain& terrain, const TerrainMaterial& material, const TerrainExportOptions& options, const std::string& materialRoot, const std::string& shaderFile, std::string& error);
 	std::string generateTerrainShader(const Terrain& terrain, const TerrainMaterial& material, const std::string& shaderBase, TerrainExportOptions::ShaderTemplate shaderTemplate);
+	bool posterizeTerrain(Terrain& terrain, TerrainMaterial& material, int levels, std::string& error);
 }
