@@ -169,6 +169,11 @@ namespace
 		int                               undoLimit = 32;
 		bool                              openPreferences = false;
 		TextureBrowserState               textureBrowser;
+		int                               activeTool = 0;
+		bool                              openHelp = false;
+		bool                              cursorTerrainValid = false;
+		easygen::Vec3                     cursorTerrainHit;
+		bool                              showGrid = true;
 		easygen::TerrainModifier          modifier;
 		bool                              modifierPreview = false;
 		bool                              modifierPreviewDirty = false;
@@ -2425,6 +2430,50 @@ namespace
 		glDisable(GL_TEXTURE_2D);
 	}
 
+	void drawModelSelection(const AppState& app)
+	{
+		if (app.activeTool != 6 || app.selectedModelInstance < 0 || app.selectedModelInstance >= static_cast<int>(app.modelInstances.size()))
+		{
+			return;
+		}
+		const ModelInstance& instance = app.modelInstances[static_cast<std::size_t>(app.selectedModelInstance)];
+		if (instance.assetIndex < 0 || instance.assetIndex >= static_cast<int>(app.modelAssets.size()))
+		{
+			return;
+		}
+		const easygen::Md3Model& model = app.modelAssets[static_cast<std::size_t>(instance.assetIndex)].model;
+		const easygen::Vec3 corners[8] = {
+			{ model.minBounds.x, model.minBounds.y, model.minBounds.z },
+			{ model.maxBounds.x, model.minBounds.y, model.minBounds.z },
+			{ model.maxBounds.x, model.maxBounds.y, model.minBounds.z },
+			{ model.minBounds.x, model.maxBounds.y, model.minBounds.z },
+			{ model.minBounds.x, model.minBounds.y, model.maxBounds.z },
+			{ model.maxBounds.x, model.minBounds.y, model.maxBounds.z },
+			{ model.maxBounds.x, model.maxBounds.y, model.maxBounds.z },
+			{ model.minBounds.x, model.maxBounds.y, model.maxBounds.z }
+		};
+		static const int edges[12][2] = {
+			{ 0, 1 }, { 1, 2 }, { 2, 3 }, { 3, 0 },
+			{ 4, 5 }, { 5, 6 }, { 6, 7 }, { 7, 4 },
+			{ 0, 4 }, { 1, 5 }, { 2, 6 }, { 3, 7 }
+		};
+		glPushMatrix();
+		glTranslated(instance.origin.x, instance.origin.y, instance.origin.z);
+		glRotated(instance.yaw, 0.0, 0.0, 1.0);
+		glScaled(instance.scale, instance.scale, instance.scale);
+		glDisable(GL_TEXTURE_2D);
+		glDisable(GL_BLEND);
+		glColor3f(1.0f, 0.85f, 0.2f);
+		glBegin(GL_LINES);
+		for (const auto& edge : edges)
+		{
+			glVertex3d(corners[edge[0]].x, corners[edge[0]].y, corners[edge[0]].z);
+			glVertex3d(corners[edge[1]].x, corners[edge[1]].y, corners[edge[1]].z);
+		}
+		glEnd();
+		glPopMatrix();
+	}
+
 	void drawTerrainFrames(const AppState& app, const easygen::Terrain& terrain)
 	{
 		if ((!app.terrainQuadFrame && !app.terrainTriFrame) || !terrain.valid())
@@ -2517,6 +2566,75 @@ namespace
 		glColor3f(1.0f, 1.0f, 1.0f);
 	}
 
+	void drawGrid(const AppState& app)
+	{
+		if (!app.showGrid || !app.terrain.valid())
+		{
+			return;
+		}
+		const double step = 128.0;
+		const double x0 = std::floor(app.terrain.minX() / step) * step;
+		const double y0 = std::floor(app.terrain.minY() / step) * step;
+		const double x1 = std::ceil(app.terrain.maxX() / step) * step;
+		const double y1 = std::ceil(app.terrain.maxY() / step) * step;
+		const double z = static_cast<double>(app.terrainOriginZ);
+		glDisable(GL_TEXTURE_2D);
+		glDisable(GL_BLEND);
+		glColor3f(0.22f, 0.27f, 0.32f);
+		glBegin(GL_LINES);
+		for (double x = x0; x <= x1 + 1e-6; x += step)
+		{
+			glVertex3d(x, y0, z);
+			glVertex3d(x, y1, z);
+		}
+		for (double y = y0; y <= y1 + 1e-6; y += step)
+		{
+			glVertex3d(x0, y, z);
+			glVertex3d(x1, y, z);
+		}
+		glEnd();
+		glColor3f(1.0f, 1.0f, 1.0f);
+	}
+
+	void drawBrushCursor(const AppState& app)
+	{
+		if (!app.cursorTerrainValid || (app.activeTool != 1 && app.activeTool != 2) || app.sculptTool >= 5)
+		{
+			return;
+		}
+		if (app.sculptTool == 4)
+		{
+			if (app.activeLayer >= 0 && app.activeLayer < static_cast<int>(app.material.layers.size()))
+			{
+				const auto& color = app.material.layers[static_cast<std::size_t>(app.activeLayer)].color;
+				glColor3f(color[0], color[1], color[2]);
+			}
+			else
+			{
+				glColor3f(1.0f, 1.0f, 1.0f);
+			}
+		}
+		else
+		{
+			glColor3f(1.0f, 1.0f, 1.0f);
+		}
+		glDisable(GL_TEXTURE_2D);
+		glDisable(GL_BLEND);
+		glLineWidth(2.0f);
+		glBegin(GL_LINE_LOOP);
+		const int segments = 64;
+		for (int i = 0; i < segments; ++i)
+		{
+			const double angle = static_cast<double>(i) / static_cast<double>(segments) * 3.14159265358979323846 * 2.0;
+			glVertex3d(
+				app.cursorTerrainHit.x + std::cos(angle) * app.brushRadius,
+				app.cursorTerrainHit.y + std::sin(angle) * app.brushRadius,
+				app.cursorTerrainHit.z);
+		}
+		glEnd();
+		glLineWidth(1.0f);
+	}
+
 	void renderScene(AppState& app, int width, int height)
 	{
 		if (width <= 0 || height <= 0)
@@ -2558,10 +2676,13 @@ namespace
 			updateModifierPreview(app);
 		}
 		const easygen::Terrain& terrain = app.modifierPreview && app.previewTerrain.valid() ? app.previewTerrain : app.terrain;
+		drawGrid(app);
 		drawTerrain(app, terrain);
 		drawReference(app);
 		drawModels(app);
+		drawModelSelection(app);
 		drawTerrainFrames(app, terrain);
+		drawBrushCursor(app);
 		drawAxes(app);
 	}
 
@@ -2644,6 +2765,18 @@ namespace
 		if (app.playerCamera && app.terrain.valid())
 		{
 			app.camera.position.z = app.terrain.heightAt(app.camera.position.x, app.camera.position.y) + app.playerHeight;
+		}
+
+		app.cursorTerrainValid = false;
+		if (!io.WantCaptureMouse && app.terrain.valid())
+		{
+			easygen::Ray ray;
+			easygen::Vec3 hit;
+			if (computeRay(app, io, ray) && app.terrain.raycast(ray, hit))
+			{
+				app.cursorTerrainValid = true;
+				app.cursorTerrainHit = hit;
+			}
 		}
 
 		if (io.WantCaptureMouse)
@@ -2735,6 +2868,11 @@ namespace
 		}
 		if (ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
 		{
+			return;
+		}
+		if (ImGui::IsKeyPressed(ImGuiKey_F1, false))
+		{
+			app.openHelp = true;
 			return;
 		}
 		if (!io.KeyCtrl)
@@ -2868,7 +3006,7 @@ namespace
 					clearExcludedTriangles(app);
 				}
 				ImGui::Separator();
-				if (ImGui::MenuItem("Preferences...", "P"))
+				if (ImGui::MenuItem("Preferences..."))
 				{
 					app.openPreferences = true;
 				}
@@ -2917,6 +3055,14 @@ namespace
 				ImGui::MenuItem("Player Camera", nullptr, &app.playerCamera);
 				ImGui::EndMenu();
 			}
+			if (ImGui::BeginMenu("Help"))
+			{
+				if (ImGui::MenuItem("Controls", "F1"))
+				{
+					app.openHelp = true;
+				}
+				ImGui::EndMenu();
+			}
 			ImGui::EndMainMenuBar();
 		}
 
@@ -2960,34 +3106,55 @@ namespace
 		}
 		if (ImGui::BeginPopupModal("Export Terrain", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
 		{
-			ImGui::Combo("Shader template", &app.exportShaderTemplate, "Standard\0Q3Map2\0WolfET\0");
-			ImGui::Checkbox("Thin mesh", &app.exportThinMesh);
-			ImGui::SameLine();
-			ImGui::Checkbox("Export all triangles", &app.exportAllTriangles);
-			ImGui::Checkbox("Add info_player_start", &app.exportAddPlayerStart);
-			ImGui::SameLine();
-			ImGui::Checkbox("Include models", &app.exportIncludeModels);
-			ImGui::Checkbox("Insert into existing map", &app.exportInsertExisting);
-			ImGui::SameLine();
-			ImGui::Checkbox("Insert into skybox", &app.exportSkybox);
-			ImGui::Checkbox("Enable breath (Q3TA)", &app.exportEnableBreath);
-			ImGui::SameLine();
-			ImGui::Checkbox("Enable dust (Q3TA)", &app.exportEnableDust);
-			ImGui::InputText("Side shader", app.exportSideShader, sizeof(app.exportSideShader));
-			ImGui::InputText("Grid size", app.exportGridsize, sizeof(app.exportGridsize));
-			ImGui::InputText("Sky shader", app.exportSkyShader, sizeof(app.exportSkyShader));
-			ImGui::Checkbox("Write alphamap + shader", &app.writeMaterialFiles);
-			ImGui::Separator();
-			if (ImGui::Button("Preview Shader"))
+			if (ImGui::BeginTabBar("##export-tabs"))
 			{
-				const easygen::TerrainExportOptions options = makeExportOptions(app);
-				app.shaderPreviewText = easygen::generateTerrainShader(app.terrain, app.material, options.shaderBase, options.shaderTemplate);
-				app.shaderPreviewBuffer.assign(65536, 0);
-				std::strncpy(app.shaderPreviewBuffer.data(), app.shaderPreviewText.c_str(), app.shaderPreviewBuffer.size() - 1);
-				app.openShaderPreview = true;
-				ImGui::CloseCurrentPopup();
+				if (ImGui::BeginTabItem("Map"))
+				{
+					ImGui::Checkbox("Thin mesh", &app.exportThinMesh);
+					ImGui::SameLine();
+					ImGui::Checkbox("Export all triangles", &app.exportAllTriangles);
+					ImGui::Checkbox("Add info_player_start", &app.exportAddPlayerStart);
+					ImGui::SameLine();
+					ImGui::Checkbox("Include models", &app.exportIncludeModels);
+					ImGui::Checkbox("Insert into existing map", &app.exportInsertExisting);
+					ImGui::SameLine();
+					ImGui::Checkbox("Insert into skybox", &app.exportSkybox);
+					ImGui::Checkbox("Enable breath (Q3TA)", &app.exportEnableBreath);
+					ImGui::SameLine();
+					ImGui::Checkbox("Enable dust (Q3TA)", &app.exportEnableDust);
+					ImGui::InputText("Side shader", app.exportSideShader, sizeof(app.exportSideShader));
+					ImGui::InputText("Grid size", app.exportGridsize, sizeof(app.exportGridsize));
+					ImGui::InputText("Sky shader", app.exportSkyShader, sizeof(app.exportSkyShader));
+					ImGui::EndTabItem();
+				}
+				if (ImGui::BeginTabItem("Material"))
+				{
+					ImGui::Checkbox("Write alphamap + shader", &app.writeMaterialFiles);
+					ImGui::InputText("Top shader", app.terrainTopShader, sizeof(app.terrainTopShader));
+					ImGui::InputText("Material root", app.materialOutputRoot, sizeof(app.materialOutputRoot));
+					ImGui::InputText("Shader folder", app.terrainShaderFolder, sizeof(app.terrainShaderFolder));
+					ImGui::InputText("Shader name", app.terrainShaderName, sizeof(app.terrainShaderName));
+					ImGui::InputText("Shader file", app.terrainShaderFile, sizeof(app.terrainShaderFile));
+					ImGui::InputText("Alphamap", app.terrainAlphamap, sizeof(app.terrainAlphamap));
+					ImGui::EndTabItem();
+				}
+				if (ImGui::BeginTabItem("Shader"))
+				{
+					ImGui::Combo("Shader template", &app.exportShaderTemplate, "Standard\0Q3Map2\0WolfET\0");
+					if (ImGui::Button("Preview / Edit Shader"))
+					{
+						const easygen::TerrainExportOptions options = makeExportOptions(app);
+						app.shaderPreviewText = easygen::generateTerrainShader(app.terrain, app.material, options.shaderBase, options.shaderTemplate);
+						app.shaderPreviewBuffer.assign(65536, 0);
+						std::strncpy(app.shaderPreviewBuffer.data(), app.shaderPreviewText.c_str(), app.shaderPreviewBuffer.size() - 1);
+						app.openShaderPreview = true;
+						ImGui::CloseCurrentPopup();
+					}
+					ImGui::EndTabItem();
+				}
+				ImGui::EndTabBar();
 			}
-			ImGui::SameLine();
+			ImGui::Separator();
 			if (ImGui::Button("Export"))
 			{
 				ImGui::CloseCurrentPopup();
@@ -3052,6 +3219,35 @@ namespace
 			ImGui::EndPopup();
 		}
 
+		if (app.openHelp)
+		{
+			ImGui::OpenPopup("Controls");
+			app.openHelp = false;
+		}
+		if (ImGui::BeginPopupModal("Controls", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+		{
+			ImGui::TextUnformatted(
+				"Viewport\n"
+				"  WASD / arrows: fly\n"
+				"  Q / E or PageUp / PageDown: down / up\n"
+				"  Right-drag: look\n"
+				"  Middle-drag: pan\n"
+				"  Wheel: forward / back\n"
+				"  Shift: faster, Ctrl: slower\n"
+				"  Left-drag: sculpt or paint\n\n"
+				"Session\n"
+				"  Ctrl+Z / Ctrl+Y: undo / redo\n"
+				"  Ctrl+S: save project\n"
+				"  Ctrl+O: open project\n"
+				"  Ctrl+N: new project\n"
+				"  F1: controls");
+			if (ImGui::Button("Close"))
+			{
+				ImGui::CloseCurrentPopup();
+			}
+			ImGui::EndPopup();
+		}
+
 		if (app.textureBrowser.openRequested)
 		{
 			ImGui::OpenPopup("Texture Browser");
@@ -3106,18 +3302,109 @@ namespace
 		}
 
 		const float menuHeight = ImGui::GetFrameHeight();
+		const float toolbarHeight = 34.0f;
+		const float statusHeight = 26.0f;
+		const float leftWidth = 84.0f;
+		const float inspectorWidth = 380.0f;
+		const float contentTop = menuHeight + toolbarHeight;
+		const float contentHeight = std::max(100.0f, io.DisplaySize.y - contentTop - statusHeight);
+
 		ImGui::SetNextWindowPos(ImVec2(0.0f, menuHeight));
-		ImGui::SetNextWindowSize(ImVec2(460.0f, std::max(100.0f, io.DisplaySize.y - menuHeight)));
-		ImGui::SetNextWindowBgAlpha(0.93f);
+		ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x, toolbarHeight));
+		ImGui::SetNextWindowBgAlpha(0.96f);
 		ImGui::Begin(
-			"Scene",
+			"##toolbar",
+			nullptr,
+			ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
+			ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar |
+			ImGuiWindowFlags_NoScrollWithMouse);
+		if (ImGui::Button("New"))
+		{
+			if (confirmSaveChanges(app))
+			{
+				newProject(app);
+			}
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Open"))
+		{
+			openProject(app);
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Save"))
+		{
+			saveProjectInteractive(app);
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Undo") && !app.undoStack.empty())
+		{
+			undo(app);
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Redo") && !app.redoStack.empty())
+		{
+			redo(app);
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Export"))
+		{
+			app.openExportPopup = true;
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Help"))
+		{
+			app.openHelp = true;
+		}
+		ImGui::End();
+
+		ImGui::SetNextWindowPos(ImVec2(0.0f, contentTop));
+		ImGui::SetNextWindowSize(ImVec2(leftWidth, contentHeight));
+		ImGui::SetNextWindowBgAlpha(0.96f);
+		ImGui::Begin(
+			"##toolrail",
+			nullptr,
+			ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
+			ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar |
+			ImGuiWindowFlags_NoScrollWithMouse);
+		const char* toolNames[] = { "Reference", "Sculpt", "Paint", "Modifiers", "Size", "Layers", "Models", "View", "Export" };
+		for (int i = 0; i < static_cast<int>(sizeof(toolNames) / sizeof(toolNames[0])); ++i)
+		{
+			if (ImGui::Selectable(toolNames[i], app.activeTool == i, 0, ImVec2(0.0f, 28.0f)))
+			{
+				app.activeTool = i;
+				if (i == 1 && app.sculptTool == 4)
+				{
+					app.sculptTool = 0;
+				}
+				if (i == 2)
+				{
+					app.sculptTool = 4;
+				}
+			}
+		}
+		ImGui::Separator();
+		if (ImGui::Button("Help", ImVec2(-1.0f, 0.0f)))
+		{
+			app.openHelp = true;
+		}
+		ImGui::End();
+
+		ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - inspectorWidth, contentTop));
+		ImGui::SetNextWindowSize(ImVec2(inspectorWidth, contentHeight));
+		ImGui::SetNextWindowBgAlpha(0.95f);
+		ImGui::Begin(
+			"Inspector",
 			nullptr,
 			ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
 			ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysVerticalScrollbar);
+		ImGui::TextUnformatted(toolNames[std::clamp(app.activeTool, 0, 8)]);
+		ImGui::Separator();
 
-		ImGui::SeparatorText("Reference");
-		if (app.hasReference)
+		if (app.activeTool == 0)
 		{
+			ImGui::SeparatorText("Reference");
+			if (app.hasReference)
+			{
 			ImGui::TextWrapped("%s", app.referenceName.c_str());
 			ImGui::Text(
 				"Entities: %zu  Brushes: %zu  Patches: %zu",
@@ -3136,16 +3423,23 @@ namespace
 			{
 				ImGui::Text("Reference models: %zu", app.referenceModels.size());
 			}
-		}
-		else
-		{
-			ImGui::TextUnformatted("No reference map loaded.");
-			if (ImGui::Button("Open Reference Map..."))
+			}
+			else
 			{
-				openReference(app);
+				ImGui::TextUnformatted("No reference map loaded.");
+				if (ImGui::Button("Open Reference Map..."))
+				{
+					openReference(app);
+				}
+			}
+			if (ImGui::Button("Import Existing Terrain..."))
+			{
+				importExistingTerrain(app);
 			}
 		}
 
+		if (app.activeTool == 4)
+		{
 		ImGui::SeparatorText("Terrain");
 		ImGui::Text("Grid: %d x %d  Height: %.1f .. %.1f", app.terrain.cellsX(), app.terrain.cellsY(), app.terrain.minHeight(), app.terrain.maxHeight());
 		ImGui::Text("Cell size: %.1f x %.1f", app.terrain.cellWidth(), app.terrain.cellHeight());
@@ -3175,11 +3469,6 @@ namespace
 			fitTerrain(app);
 		}
 		ImGui::EndDisabled();
-		ImGui::SameLine();
-		if (ImGui::Button("Reset"))
-		{
-			applyTerrainSize(app);
-		}
 		ImGui::InputFloat("Max height", &app.terrainMaxHeight, 16.0f, 64.0f, "%.1f");
 		if (ImGui::Button("Apply Max Height"))
 		{
@@ -3243,9 +3532,24 @@ namespace
 			app.terrainOriginZ = static_cast<float>(app.reference.floorHeight - 4.0);
 		}
 		ImGui::Checkbox("Show excluded triangles", &app.showExcludedTriangles);
+		}
 
-		ImGui::SeparatorText("Sculpt / Paint");
-		ImGui::Combo("Tool", &app.sculptTool, "Raise\0Lower\0Smooth\0Flatten\0Paint Layer\0Swap Diagonal\0Exclude Triangle\0");
+		if (app.activeTool == 1 || app.activeTool == 2)
+		{
+		ImGui::SeparatorText(app.activeTool == 1 ? "Sculpt" : "Paint");
+		if (app.activeTool == 1)
+		{
+			ImGui::Combo("Tool", &app.sculptTool, "Raise\0Lower\0Smooth\0Flatten\0Paint Layer\0Swap Diagonal\0Exclude Triangle\0");
+			if (app.sculptTool == 4)
+			{
+				app.activeTool = 2;
+			}
+		}
+		else
+		{
+			app.sculptTool = 4;
+			ImGui::TextUnformatted("Paint Layer");
+		}
 		if (app.sculptTool <= 4)
 		{
 			ImGui::SliderFloat("Radius", &app.brushRadius, 16.0f, 1024.0f, "%.0f");
@@ -3254,6 +3558,9 @@ namespace
 		{
 			ImGui::SliderFloat("Strength", &app.brushStrength, 0.1f, 8.0f, "%.1f");
 		}
+		}
+		if (app.activeTool == 3)
+		{
 		ImGui::SeparatorText("Modifiers");
 		bool modifierChanged = false;
 		int modifierType = static_cast<int>(app.modifier.type);
@@ -3331,7 +3638,10 @@ namespace
 		{
 			ImGui::TextUnformatted("Preview active. Apply to commit or uncheck Preview to discard.");
 		}
+		}
 
+		if (app.activeTool == 6)
+		{
 		ImGui::SeparatorText("Models");
 		if (ImGui::Button("Load Model..."))
 		{
@@ -3385,7 +3695,10 @@ namespace
 				removeModelInstance(app);
 			}
 		}
+		}
 
+		if (app.activeTool == 5 || app.activeTool == 2)
+		{
 		ImGui::SeparatorText("Layers");
 		for (int i = 0; i < static_cast<int>(app.material.layers.size()); ++i)
 		{
@@ -3489,26 +3802,61 @@ namespace
 			}
 		}
 		ImGui::Text("Loaded textures: %d / %zu", loadedTextures, app.material.layers.size());
-
-		ImGui::SeparatorText("Terrain material export");
-		bool exportFieldsChanged = false;
-		exportFieldsChanged |= ImGui::InputText("Top shader", app.terrainTopShader, sizeof(app.terrainTopShader));
-		exportFieldsChanged |= ImGui::InputText("Material root", app.materialOutputRoot, sizeof(app.materialOutputRoot));
-		exportFieldsChanged |= ImGui::InputText("Shader folder", app.terrainShaderFolder, sizeof(app.terrainShaderFolder));
-		exportFieldsChanged |= ImGui::InputText("Shader name", app.terrainShaderName, sizeof(app.terrainShaderName));
-		exportFieldsChanged |= ImGui::InputText("Shader file", app.terrainShaderFile, sizeof(app.terrainShaderFile));
-		exportFieldsChanged |= ImGui::InputText("Alphamap", app.terrainAlphamap, sizeof(app.terrainAlphamap));
-		exportFieldsChanged |= ImGui::Checkbox("Write alphamap + shader", &app.writeMaterialFiles);
-		if (exportFieldsChanged)
-		{
-			app.dirty = true;
-			updateWindowTitle(app);
 		}
+
+		if (app.activeTool == 7)
+		{
+			ImGui::SeparatorText("View");
+			if (ImGui::Combo("View mode", &app.terrainViewMode, "Texture\0Flat\0Alphamap\0Wireframe\0"))
+			{
+				applyTerrainViewMode(app);
+			}
+			ImGui::Checkbox("Quad frame", &app.terrainQuadFrame);
+			ImGui::SameLine();
+			ImGui::Checkbox("Tri frame", &app.terrainTriFrame);
+			ImGui::Checkbox("Culling", &app.viewCulling);
+			ImGui::SameLine();
+			ImGui::Checkbox("Smooth shading", &app.terrainSmoothShading);
+			ImGui::Checkbox("Axes", &app.showAxes);
+			ImGui::SameLine();
+			ImGui::Checkbox("Grid", &app.showGrid);
+			ImGui::Checkbox("Excluded triangles", &app.showExcludedTriangles);
+			ImGui::SameLine();
+			ImGui::Checkbox("Steep triangles", &app.showSteepTriangles);
+			ImGui::SliderFloat("Slope threshold", &app.slopeThreshold, 1.0f, 89.0f, "%.0f");
+			ImGui::Checkbox("Player camera", &app.playerCamera);
+			ImGui::SameLine();
+			ImGui::SliderFloat("Player height", &app.playerHeight, 16.0f, 256.0f, "%.0f");
+			ImGui::SeparatorText("Reference");
+			ImGui::Checkbox("Visible", &app.showReference);
+			ImGui::SameLine();
+			ImGui::Checkbox("Wireframe", &app.referenceWireframe);
+			ImGui::Checkbox("Hide utility shaders", &app.hideUtility);
+			ImGui::SliderFloat("Opacity", &app.referenceOpacity, 0.1f, 1.0f, "%.2f");
+		}
+
+		if (app.activeTool == 8)
+		{
+		ImGui::SeparatorText("Export");
+		ImGui::TextWrapped("Map, material and shader settings live in the export dialog.");
 		if (ImGui::Button("Export Terrain Map..."))
 		{
 			app.openExportPopup = true;
 		}
+		ImGui::SameLine();
+		if (ImGui::Button("Export Heightmap..."))
+		{
+			exportHeightmap(app);
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Export Alphamap..."))
+		{
+			exportAlphamap(app);
+		}
+		}
 
+		if (app.activeTool == 0)
+		{
 		ImGui::SeparatorText("Import report");
 		if (app.hasReference)
 		{
@@ -3526,12 +3874,43 @@ namespace
 		{
 			ImGui::TextUnformatted("Open a map to see its import report.");
 		}
+		}
 
-		ImGui::SeparatorText("Controls");
-		ImGui::SliderFloat("Fly speed", &app.flySpeed, 100.0f, 4000.0f, "%.0f");
-		ImGui::TextWrapped("WASD / arrows: fly\nQ/E or PageUp/PageDown: down/up\nRight-drag: look\nMiddle-drag: pan\nWheel: forward/back\nShift: faster, Ctrl: slower\nLeft-drag: sculpt / paint layer");
-		ImGui::Separator();
-		ImGui::TextWrapped("%s", app.status.c_str());
+		ImGui::End();
+
+		ImGui::SetNextWindowPos(ImVec2(0.0f, io.DisplaySize.y - statusHeight));
+		ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x, statusHeight));
+		ImGui::SetNextWindowBgAlpha(0.96f);
+		ImGui::Begin(
+			"##statusbar",
+			nullptr,
+			ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
+			ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar |
+			ImGuiWindowFlags_NoScrollWithMouse);
+		ImGui::TextUnformatted(app.status.c_str());
+		ImGui::SameLine(std::max(0.0f, io.DisplaySize.x - 620.0f));
+		const std::string layerName = app.activeLayer >= 0 && app.activeLayer < static_cast<int>(app.material.layers.size())
+			? app.material.layers[static_cast<std::size_t>(app.activeLayer)].name
+			: "None";
+		if (app.cursorTerrainValid)
+		{
+			ImGui::Text(
+				"X: %.1f  Y: %.1f  H: %.1f  |  Layer: %s  |  %s  |  %.0f FPS",
+				app.cursorTerrainHit.x,
+				app.cursorTerrainHit.y,
+				app.cursorTerrainHit.z,
+				layerName.c_str(),
+				app.dirty ? "Unsaved" : "Saved",
+				io.Framerate);
+		}
+		else
+		{
+			ImGui::Text(
+				"X: --  |  Layer: %s  |  %s  |  %.0f FPS",
+				layerName.c_str(),
+				app.dirty ? "Unsaved" : "Saved",
+				io.Framerate);
+		}
 		ImGui::End();
 	}
 

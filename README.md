@@ -51,6 +51,7 @@ build/mingw-debug/app/easygen.exe --map "C:/path/to/sv_barn.map"
 The editor loads the map's brush and patch geometry, tessellates it for rendering, hides utility/sky surfaces by default, and fits an editable terrain grid to the reference's ground-level footprint. It currently supports:
 
 - reference layer visibility, wireframe, opacity and utility/sky filtering
+- left tool rail, contextual inspector, top toolbar, bottom status bar, viewport overlays and in-app controls help
 - manual terrain size: Width X/Y, Origin X/Y/Z and Cells X/Y, applied with `Apply Size`
 - terrain raise, lower, smooth and flatten sculpting
 - terrain flip/mirror/enlarge, locked and aligned resize, max-height and origin tools
@@ -64,7 +65,7 @@ The editor loads the map's brush and patch geometry, tessellates it for renderin
 - legacy EasyGen 1.4 `.egn` project import for terrain, alphamap and material layers
 - BMP heightmap import/export and standalone PCX alphamap import/export
 - existing terrain import from `.map` `func_group` terrain, including alphamap and shader texture lookup
-- terrain `.map` export with standard/q3map2/WolfET shader templates, editable shader preview, thin mesh, all-triangles, player start, Q3TA flags, gridsize, skybox and insert-into-existing options
+- tabbed Map/Material/Shader export dialog with standard/q3map2/WolfET shader templates, editable shader preview, thin mesh, all-triangles, player start, Q3TA flags, gridsize, skybox and insert-into-existing options
 - PCX alphamap, generated metashader and vertex-remap keys
 - texture/flat/alphamap/wireframe views, quad/tri frames, culling, smooth shading, axes, steep-triangle overlay, player camera and a preferences dialog
 - optional `sv_barn.map` integration tests
