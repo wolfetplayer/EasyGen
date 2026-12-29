@@ -53,12 +53,19 @@ The editor loads the map's brush and patch geometry, tessellates it for renderin
 - reference layer visibility, wireframe, opacity and utility/sky filtering
 - manual terrain size: Width X/Y, Origin X/Y/Z and Cells X/Y, applied with `Apply Size`
 - terrain raise, lower, smooth and flatten sculpting
+- terrain flip/mirror/enlarge, locked and aligned resize, max-height and origin tools
+- triangle diagonal swap, per-triangle exclusion and excluded-triangle overlay
+- procedural modifiers (hill, sphere, cone, noise, scale, level, smooth, terrace) with placement, Add/Compare/Replace modes and live preview
+- legacy `.mdf` modifier script loading with the documented opcodes and setup flags
 - per-vertex layer painting with an editable palette and per-layer texture paths
 - texture lookup from loose files or `.pk3` archives, with blended textured terrain preview
+- MD3 model loading, placement, transform editing, rendering and `misc_model` export; reference map models are loaded automatically when found
 - `.egn` project save/open with undo/redo, unsaved-change prompts and 30-second autosave recovery
 - legacy EasyGen 1.4 `.egn` project import for terrain, alphamap and material layers
 - BMP heightmap import/export and standalone PCX alphamap import/export
-- terrain-only `.map` export plus PCX alphamap, generated metashader and vertex-remap keys
+- existing terrain import from `.map` `func_group` terrain, including alphamap and shader texture lookup
+- terrain `.map` export with standard/q3map2/WolfET shader templates, editable shader preview, thin mesh, all-triangles, player start, Q3TA flags, gridsize, skybox and insert-into-existing options
+- PCX alphamap, generated metashader and vertex-remap keys
 - optional `sv_barn.map` integration tests
 
 For a map with textures in pk3 archives, point the editor at them:
@@ -73,7 +80,7 @@ The layer texture paths and texture root can also be edited in the panel. Use `P
 
 Controls: `WASD`/arrows fly, `Q`/`E` or `PageUp`/`PageDown` move down/up, right-drag looks, middle-drag pans, wheel moves forward/back, `Shift` flies faster, `Ctrl` flies slower, left-drag sculpts or paints depending on the selected tool. `Ctrl+Z`/`Ctrl+Y` undo and redo; `Ctrl+S` saves the project. Fly speed is adjustable in the panel.
 
-Phase 2 limits: `misc_model`/`misc_gamemodel` entities are counted but not rendered; reference-to-terrain snapping and building-footprint tools are not implemented yet; the generated shaders use the standard EasyGen templates, not the q3map2 template variant; the compile pipeline is still pending.
+Remaining limits: reference-to-terrain snapping and building-footprint tools are not implemented yet; the compile pipeline is still pending.
 
 To include the optional real-map integration test:
 
@@ -90,7 +97,7 @@ cmake -S legacy -B build/legacy -G "Visual Studio 18 2026" -A Win32
 cmake --build build/legacy --config Release
 ```
 
-Phases 1-2 cover the portable map reader, CLI, tessellation, reference editor, terrain sculpting and layer painting, texture preview, project persistence, heightmap/alphamap I/O, PCX/metashader export and tests. Reference alignment tools, model rendering and the compile pipeline are the next phases.
+The editor now covers the portable map reader, CLI, tessellation, reference editor, terrain sculpting, layer painting, modifiers, model placement, texture preview, project persistence, heightmap/alphamap I/O, map/PCX/shader export and tests. Reference alignment tools and the compile pipeline are the next phases.
 
 Dear ImGui 1.92 is vendored under `third_party/imgui` under its MIT license. `stb_image` is vendored under `third_party/stb`.
 

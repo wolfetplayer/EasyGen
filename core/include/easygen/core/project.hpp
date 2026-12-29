@@ -44,6 +44,14 @@ namespace easygen
 		Terrain         terrain;
 		TerrainMaterial material;
 		ProjectSettings settings;
+		struct Model
+		{
+			std::string path;
+			Vec3        origin;
+			double      yaw = 0.0;
+			double      scale = 1.0;
+		};
+		std::vector<Model> models;
 	};
 
 	bool saveProject(const Project& project, const std::string& path, std::string& error);

@@ -64,19 +64,40 @@ namespace easygen
 			out << " ) " << texture << " 0 0 0 0.5 0.5 134217728 0 0\n";
 		}
 
-		void writeTriangleBrush(std::ostream& out, const Vec3& a, const Vec3& b, const Vec3& c, double bottom, const std::string& shader, std::size_t index)
+		void writeTriangleBrush(std::ostream& out, const Vec3& a, const Vec3& b, const Vec3& c, double bottom, bool thinMesh, const std::string& shader, const std::string& sideShader, std::size_t index)
 		{
-			const Vec3 d{ a.x, a.y, bottom };
-			const Vec3 e{ b.x, b.y, bottom };
-			const Vec3 f{ c.x, c.y, bottom };
+			const Vec3 d{ a.x, a.y, thinMesh ? a.z - 16.0 : bottom };
+			const Vec3 e{ b.x, b.y, thinMesh ? b.z - 16.0 : bottom };
+			const Vec3 f{ c.x, c.y, thinMesh ? c.z - 16.0 : bottom };
 			const Vec3 inside = (a + b + c + d + e + f) / 6.0;
 
 			out << "// brush " << index << "\n{\n";
 			writeFace(out, { a, b, c }, inside, shader);
-			writeFace(out, { d, e, f }, inside, "common/caulk");
-			writeFace(out, { a, b, e, d }, inside, "common/caulk");
-			writeFace(out, { b, c, f, e }, inside, "common/caulk");
-			writeFace(out, { c, a, d, f }, inside, "common/caulk");
+			writeFace(out, { d, e, f }, inside, sideShader);
+			writeFace(out, { a, b, e, d }, inside, sideShader);
+			writeFace(out, { b, c, f, e }, inside, sideShader);
+			writeFace(out, { c, a, d, f }, inside, sideShader);
+			out << "}\n";
+		}
+
+		void writeBoxBrush(std::ostream& out, double x0, double y0, double z0, double x1, double y1, double z1, const std::string& shader, std::size_t index)
+		{
+			const Vec3 p000{ x0, y0, z0 };
+			const Vec3 p100{ x1, y0, z0 };
+			const Vec3 p110{ x1, y1, z0 };
+			const Vec3 p010{ x0, y1, z0 };
+			const Vec3 p001{ x0, y0, z1 };
+			const Vec3 p101{ x1, y0, z1 };
+			const Vec3 p111{ x1, y1, z1 };
+			const Vec3 p011{ x0, y1, z1 };
+			const Vec3 inside{ (x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5 };
+			out << "// brush " << index << "\n{\n";
+			writeFace(out, { p000, p100, p110, p010 }, inside, shader);
+			writeFace(out, { p001, p101, p111, p011 }, inside, shader);
+			writeFace(out, { p000, p100, p101, p001 }, inside, shader);
+			writeFace(out, { p010, p110, p111, p011 }, inside, shader);
+			writeFace(out, { p000, p010, p011, p001 }, inside, shader);
+			writeFace(out, { p100, p110, p111, p101 }, inside, shader);
 			out << "}\n";
 		}
 
@@ -115,7 +136,12 @@ namespace easygen
 			return shaderBase;
 		}
 
-		std::string buildShader(const Terrain& terrain, const TerrainMaterial& material, const std::string& shaderBase)
+		std::string vertexRemapName(const std::string& shaderBase, TerrainExportOptions::ShaderTemplate shaderTemplate)
+		{
+			return "textures/" + shaderBase + (shaderTemplate == TerrainExportOptions::ShaderTemplate::WolfET ? "_base" : ".vertex");
+		}
+
+		std::string buildShader(const Terrain& terrain, const TerrainMaterial& material, const std::string& shaderBase, TerrainExportOptions::ShaderTemplate shaderTemplate)
 		{
 			const double cellX = std::max(1.0, terrain.cellWidth());
 			const double cellY = std::max(1.0, terrain.cellHeight());
@@ -124,6 +150,118 @@ namespace easygen
 			const double scaleY = 0.125 * std::max(1, baseLayer.height) / cellY;
 			std::ostringstream out;
 			out << std::fixed << std::setprecision(6);
+
+			if (shaderTemplate == TerrainExportOptions::ShaderTemplate::Q3Map2)
+			{
+				const int sgen = std::max(1, static_cast<int>(std::lround(cellX)));
+				const int tgen = std::max(1, static_cast<int>(std::lround(cellY)));
+				for (std::size_t i = 0; i < material.layers.size(); ++i)
+				{
+					out << "textures/" << shaderBase << '_' << i << "\n";
+					out << "{\n";
+					out << "\tq3map_lightmapsamplesize 64\n";
+					out << "\tq3map_lightmapaxis z\n";
+					out << "\tq3map_texturesize " << std::max(1, baseLayer.width) << ' ' << std::max(1, baseLayer.height) << "\n";
+					out << "\tq3map_tcGen ivector ( " << sgen << " 0 0 ) ( 0 " << tgen << " 0 )\n";
+					out << "\t{\n";
+					out << "\t\tmap " << normalizeTexturePath(material.layers[i].texture, static_cast<int>(i)) << "\n";
+					out << "\t}\n";
+					out << "\t{\n";
+					out << "\t\tmap $lightmap\n";
+					out << "\t\tblendFunc GL_DST_COLOR GL_ZERO\n";
+					out << "\t\ttcGen lightmap\n";
+					out << "\t}\n";
+					out << "}\n\n";
+				}
+				for (std::size_t i = 0; i < material.layers.size(); ++i)
+				{
+					for (std::size_t j = i + 1; j < material.layers.size(); ++j)
+					{
+						out << "textures/" << shaderBase << '_' << i << "to" << j << "\n";
+						out << "{\n";
+						out << "\tq3map_lightmapsamplesize 64\n";
+						out << "\tq3map_lightmapaxis z\n";
+						out << "\tq3map_texturesize " << std::max(1, baseLayer.width) << ' ' << std::max(1, baseLayer.height) << "\n";
+						out << "\tq3map_tcGen ivector ( " << sgen << " 0 0 ) ( 0 " << tgen << " 0 )\n";
+						out << "\t{\n";
+						out << "\t\tmap " << normalizeTexturePath(material.layers[i].texture, static_cast<int>(i)) << "\n";
+						out << "\t}\n";
+						out << "\t{\n";
+						out << "\t\tmap " << normalizeTexturePath(material.layers[j].texture, static_cast<int>(j)) << "\n";
+						out << "\t\talphaGen vertex\n";
+						out << "\t\tblendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA\n";
+						out << "\t}\n";
+						out << "\t{\n";
+						out << "\t\tmap $lightmap\n";
+						out << "\t\tblendFunc GL_DST_COLOR GL_ZERO\n";
+						out << "\t\ttcGen lightmap\n";
+						out << "\t}\n";
+						out << "}\n\n";
+					}
+				}
+				out << "textures/" << shaderBase << ".vertex\n";
+				out << "{\n";
+				out << "\t{\n";
+				out << "\t\tmap " << normalizeTexturePath(baseLayer.texture, 0) << "\n";
+				out << "\t\trgbGen vertex\n";
+				out << "\t}\n";
+				out << "}\n";
+				return out.str();
+			}
+
+			if (shaderTemplate == TerrainExportOptions::ShaderTemplate::WolfET)
+			{
+				out << "textures/" << shaderBase << "_base\n";
+				out << "{\n";
+				out << "\tnopicmips\n";
+				out << "\tq3map_lightmapaxis z\n";
+				out << "\tq3map_lightmapmergable\n";
+				out << "\tq3map_tcGen ivector ( 512 0 0 ) ( 0 512 0 )\n";
+				out << "}\n\n";
+				for (std::size_t i = 0; i < material.layers.size(); ++i)
+				{
+					out << "textures/" << shaderBase << '_' << i << "\n";
+					out << "{\n";
+					out << "\tq3map_baseshader textures/" << shaderBase << "_base\n";
+					out << "\tqer_editorimage " << normalizeTexturePath(material.layers[i].texture, static_cast<int>(i)) << "\n";
+					out << "\tsurfaceparm landmine\n";
+					out << "\tsurfaceparm grasssteps\n";
+					out << "\t{\n";
+					out << "\t\tmap " << normalizeTexturePath(material.layers[i].texture, static_cast<int>(i)) << "\n";
+					out << "\t}\n";
+					out << "\t{\n";
+					out << "\t\tmap $lightmap\n";
+					out << "\t\tblendFunc GL_DST_COLOR GL_ZERO\n";
+					out << "\t}\n";
+					out << "}\n\n";
+				}
+				for (std::size_t i = 0; i < material.layers.size(); ++i)
+				{
+					for (std::size_t j = i + 1; j < material.layers.size(); ++j)
+					{
+						out << "textures/" << shaderBase << '_' << i << "to" << j << "\n";
+						out << "{\n";
+						out << "\tq3map_baseshader textures/" << shaderBase << "_base\n";
+						out << "\tqer_editorimage " << normalizeTexturePath(material.layers[i].texture, static_cast<int>(i)) << "\n";
+						out << "\tsurfaceparm landmine\n";
+						out << "\tsurfaceparm grasssteps\n";
+						out << "\t{\n";
+						out << "\t\tmap " << normalizeTexturePath(material.layers[i].texture, static_cast<int>(i)) << "\n";
+						out << "\t}\n";
+						out << "\t{\n";
+						out << "\t\tmap " << normalizeTexturePath(material.layers[j].texture, static_cast<int>(j)) << "\n";
+						out << "\t\tblendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA\n";
+						out << "\t\talphaGen vertex\n";
+						out << "\t}\n";
+						out << "\t{\n";
+						out << "\t\tmap $lightmap\n";
+						out << "\t\tblendFunc GL_DST_COLOR GL_ZERO\n";
+						out << "\t}\n";
+						out << "}\n\n";
+					}
+				}
+				return out.str();
+			}
 
 			for (std::size_t i = 0; i < material.layers.size(); ++i)
 			{
@@ -179,6 +317,187 @@ namespace easygen
 			out << "}\n";
 			return out.str();
 		}
+
+		std::string buildRemapKeys(const TerrainExportOptions& options, const std::string& shaderBase)
+		{
+			std::ostringstream out;
+			const std::string vertexShader = vertexRemapName(shaderBase, options.shaderTemplate);
+			int index = 0;
+			const int layers = std::max(1, options.layers);
+			for (int layer = 0; layer < layers; ++layer)
+			{
+				out << "\"vertexremapshader" << index++ << "\" \"textures/" << shaderBase << '_' << layer
+				    << ';' << vertexShader << "\"\n";
+			}
+			for (int first = 0; first < layers; ++first)
+			{
+				for (int second = first + 1; second < layers; ++second)
+				{
+					out << "\"vertexremapshader" << index++ << "\" \"textures/" << shaderBase << '_' << first
+					    << "to" << second << ';' << vertexShader << "\"\n";
+				}
+			}
+			return out.str();
+		}
+
+		std::string buildTerrainEntity(const Terrain& terrain, const TerrainExportOptions& options, const std::string& shaderBase, const std::string& topShader, const std::string& sideShader)
+		{
+			std::ostringstream out;
+			out << "{\n";
+			out << "\"classname\" \"func_group\"\n";
+			out << "\"terrain\" \"1\"\n";
+			out << "\"layers\" \"" << std::max(1, options.layers) << "\"\n";
+			out << "\"shader\" \"" << shaderBase << "\"\n";
+			if (!options.alphamap.empty())
+			{
+				out << "\"alphamap\" \"" << options.alphamap << "\"\n";
+			}
+
+			const double bottom = terrain.minHeight() - 64.0;
+			std::size_t brushIndex = 0;
+			for (int y = 0; y < terrain.cellsY(); ++y)
+			{
+				const double y0 = terrain.minY() + y * terrain.cellHeight();
+				const double y1 = y0 + terrain.cellHeight();
+				for (int x = 0; x < terrain.cellsX(); ++x)
+				{
+					const double x0 = terrain.minX() + x * terrain.cellWidth();
+					const double x1 = x0 + terrain.cellWidth();
+					const Vec3 v00{ x0, y0, terrain.heightAt(x, y) };
+					const Vec3 v10{ x1, y0, terrain.heightAt(x + 1, y) };
+					const Vec3 v01{ x0, y1, terrain.heightAt(x, y + 1) };
+					const Vec3 v11{ x1, y1, terrain.heightAt(x + 1, y + 1) };
+					const bool inverted = terrain.faceInverted(x, y);
+					const Vec3 a0 = v00;
+					const Vec3 b0 = v10;
+					const Vec3 c0 = inverted ? v01 : v11;
+					const Vec3 a1 = inverted ? v10 : v00;
+					const Vec3 b1 = v11;
+					const Vec3 c1 = v01;
+					if (options.exportAllTriangles || !terrain.triangleExcluded(x, y, 0))
+					{
+						writeTriangleBrush(out, a0, b0, c0, bottom, options.thinMesh, topShader, sideShader, brushIndex++);
+					}
+					if (options.exportAllTriangles || !terrain.triangleExcluded(x, y, 1))
+					{
+						writeTriangleBrush(out, a1, b1, c1, bottom, options.thinMesh, topShader, sideShader, brushIndex++);
+					}
+				}
+			}
+			out << "}\n";
+			return out.str();
+		}
+
+		std::string buildModelEntities(const TerrainExportOptions& options)
+		{
+			if (!options.includeModels)
+			{
+				return {};
+			}
+			std::ostringstream out;
+			for (const TerrainExportOptions::ModelPlacement& placement : options.models)
+			{
+				if (placement.model.empty())
+				{
+					continue;
+				}
+				std::string model = placement.model;
+				std::replace(model.begin(), model.end(), '\\', '/');
+				out << "{\n";
+				out << "\"classname\" \"misc_model\"\n";
+				out << "\"model\" \"" << model << "\"\n";
+				out << "\"origin\" \"" << placement.origin.x << ' ' << placement.origin.y << ' ' << placement.origin.z << "\"\n";
+				if (std::fabs(placement.yaw) > 1e-6)
+				{
+					out << "\"angles\" \"0 " << placement.yaw << " 0\"\n";
+				}
+				if (std::fabs(placement.scale - 1.0) > 1e-6)
+				{
+					out << "\"modelscale\" \"" << placement.scale << "\"\n";
+				}
+				out << "}\n";
+			}
+			return out.str();
+		}
+
+		std::string buildPlayerStart(const Terrain& terrain)
+		{
+			const double x = (terrain.minX() + terrain.maxX()) * 0.5;
+			const double y = (terrain.minY() + terrain.maxY()) * 0.5;
+			const double z = terrain.heightAt(x, y) + 64.0;
+			std::ostringstream out;
+			out << "{\n";
+			out << "\"classname\" \"info_player_start\"\n";
+			out << "\"origin\" \"" << x << ' ' << y << ' ' << z << "\"\n";
+			out << "}\n";
+			return out.str();
+		}
+
+		std::string buildSkybox(const Terrain& terrain, const TerrainExportOptions& options)
+		{
+			if (!options.skybox)
+			{
+				return {};
+			}
+			const double x0 = terrain.minX();
+			const double x1 = terrain.maxX();
+			const double y0 = terrain.minY();
+			const double y1 = terrain.maxY();
+			const double z0 = terrain.minHeight() - 64.0;
+			const double z1 = terrain.maxHeight() + 512.0;
+			const double thickness = 32.0;
+			const std::string shader = options.skyShader.empty() ? "common/caulk" : options.skyShader;
+			std::ostringstream out;
+			std::size_t index = 0;
+			writeBoxBrush(out, x0, y0 - thickness, z0, x1, y0, z1, shader, index++);
+			writeBoxBrush(out, x1, y0, z0, x1 + thickness, y1, z1, shader, index++);
+			writeBoxBrush(out, x0, y1, z0, x1, y1 + thickness, z1, shader, index++);
+			writeBoxBrush(out, x0 - thickness, y0, z0, x0, y1, z1, shader, index++);
+			writeBoxBrush(out, x0, y0, z1, x1, y1, z1 + thickness, shader, index++);
+			writeBoxBrush(out, x0, y0, z0 - thickness, x1, y1, z0, shader, index++);
+			return out.str();
+		}
+
+		bool insertWorldspawnKeys(std::string& text, const std::string& keys, std::string& error)
+		{
+			if (keys.empty())
+			{
+				return true;
+			}
+			const std::string marker = "\"classname\" \"worldspawn\"";
+			const std::size_t position = text.find(marker);
+			if (position == std::string::npos)
+			{
+				error = "existing map has no worldspawn entity";
+				return false;
+			}
+			std::size_t lineEnd = text.find('\n', position + marker.size());
+			if (lineEnd == std::string::npos)
+			{
+				lineEnd = text.size();
+				text += '\n';
+			}
+			else
+			{
+				++lineEnd;
+			}
+			text.insert(lineEnd, keys);
+			return true;
+		}
+
+		bool readText(const std::string& path, std::string& text, std::string& error)
+		{
+			std::ifstream file(path, std::ios::binary);
+			if (!file)
+			{
+				error = "cannot open map: " + path;
+				return false;
+			}
+			std::ostringstream buffer;
+			buffer << file.rdbuf();
+			text = buffer.str();
+			return true;
+		}
 	}
 
 	TerrainMaterial defaultTerrainMaterial()
@@ -193,6 +512,16 @@ namespace easygen
 		return material;
 	}
 
+	std::string generateTerrainShader(const Terrain& terrain, const TerrainMaterial& material, const std::string& shaderBase, TerrainExportOptions::ShaderTemplate shaderTemplate)
+	{
+		if (!terrain.valid() || material.layers.empty())
+		{
+			return {};
+		}
+		const std::string base = shaderBase.empty() ? "terrain/easygen_terrain" : stripTexturePrefix(shaderBase);
+		return buildShader(terrain, material, base, shaderTemplate);
+	}
+
 	void Terrain::reset(int cellsX, int cellsY, double minX, double minY, double maxX, double maxY, double baseHeight)
 	{
 		m_cellsX = std::max(1, cellsX);
@@ -203,6 +532,7 @@ namespace easygen
 		m_maxY = std::max(maxY, minY + 1.0);
 		m_heights.assign(static_cast<std::size_t>(m_cellsX + 1) * static_cast<std::size_t>(m_cellsY + 1), baseHeight);
 		m_alpha.assign(m_heights.size(), 0);
+		m_faceFlags.assign(static_cast<std::size_t>(m_cellsX) * static_cast<std::size_t>(m_cellsY), 0);
 		m_dirty = false;
 	}
 
@@ -221,7 +551,8 @@ namespace easygen
 	bool Terrain::valid() const
 	{
 		return m_cellsX > 0 && m_cellsY > 0 &&
-		       m_heights.size() == static_cast<std::size_t>(m_cellsX + 1) * static_cast<std::size_t>(m_cellsY + 1);
+		       m_heights.size() == static_cast<std::size_t>(m_cellsX + 1) * static_cast<std::size_t>(m_cellsY + 1) &&
+		       m_faceFlags.size() == static_cast<std::size_t>(m_cellsX) * static_cast<std::size_t>(m_cellsY);
 	}
 
 	double Terrain::cellWidth() const
@@ -502,6 +833,363 @@ namespace easygen
 		}
 	}
 
+	std::size_t Terrain::cellIndex(int x, int y) const
+	{
+		return static_cast<std::size_t>(y) * static_cast<std::size_t>(m_cellsX) + static_cast<std::size_t>(x);
+	}
+
+	bool Terrain::cellAt(double x, double y, int& cellX, int& cellY) const
+	{
+		if (!valid() || x < m_minX || x > m_maxX || y < m_minY || y > m_maxY)
+		{
+			return false;
+		}
+		cellX = std::clamp(static_cast<int>((x - m_minX) / cellWidth()), 0, m_cellsX - 1);
+		cellY = std::clamp(static_cast<int>((y - m_minY) / cellHeight()), 0, m_cellsY - 1);
+		return true;
+	}
+
+	bool Terrain::faceInverted(int x, int y) const
+	{
+		if (!valid() || x < 0 || y < 0 || x >= m_cellsX || y >= m_cellsY)
+		{
+			return false;
+		}
+		return (m_faceFlags[cellIndex(x, y)] & 0x01u) != 0;
+	}
+
+	bool Terrain::triangleExcluded(int x, int y, int triangle) const
+	{
+		if (!valid() || triangle < 0 || triangle > 1 || x < 0 || y < 0 || x >= m_cellsX || y >= m_cellsY)
+		{
+			return false;
+		}
+		return (m_faceFlags[cellIndex(x, y)] & (1u << (triangle + 1))) != 0;
+	}
+
+	void Terrain::swapDiagonal(int x, int y)
+	{
+		if (!valid() || x < 0 || y < 0 || x >= m_cellsX || y >= m_cellsY)
+		{
+			return;
+		}
+		m_faceFlags[cellIndex(x, y)] ^= 0x01u;
+		m_dirty = true;
+	}
+
+	void Terrain::setTriangleExcluded(int x, int y, int triangle, bool excluded)
+	{
+		if (!valid() || triangle < 0 || triangle > 1 || x < 0 || y < 0 || x >= m_cellsX || y >= m_cellsY)
+		{
+			return;
+		}
+		const std::uint8_t mask = static_cast<std::uint8_t>(1u << (triangle + 1));
+		if (excluded)
+		{
+			m_faceFlags[cellIndex(x, y)] |= mask;
+		}
+		else
+		{
+			m_faceFlags[cellIndex(x, y)] &= static_cast<std::uint8_t>(~mask);
+		}
+		m_dirty = true;
+	}
+
+	void Terrain::clearExcludedTriangles()
+	{
+		for (std::uint8_t& flags : m_faceFlags)
+		{
+			flags &= 0x01u;
+		}
+		m_dirty = true;
+	}
+
+	bool Terrain::swapDiagonalAt(const Vec3& hit)
+	{
+		int cellX = 0;
+		int cellY = 0;
+		if (!cellAt(hit.x, hit.y, cellX, cellY))
+		{
+			return false;
+		}
+		swapDiagonal(cellX, cellY);
+		return true;
+	}
+
+	bool Terrain::toggleTriangleExcludedAt(const Vec3& hit)
+	{
+		int cellX = 0;
+		int cellY = 0;
+		if (!cellAt(hit.x, hit.y, cellX, cellY))
+		{
+			return false;
+		}
+		const double u = (hit.x - (m_minX + static_cast<double>(cellX) * cellWidth())) / cellWidth();
+		const double v = (hit.y - (m_minY + static_cast<double>(cellY) * cellHeight())) / cellHeight();
+		int triangle = 0;
+		if (faceInverted(cellX, cellY))
+		{
+			triangle = u + v <= 1.0 ? 0 : 1;
+		}
+		else
+		{
+			triangle = v <= u ? 0 : 1;
+		}
+		setTriangleExcluded(cellX, cellY, triangle, !triangleExcluded(cellX, cellY, triangle));
+		return true;
+	}
+
+	void Terrain::flipX()
+	{
+		if (!valid())
+		{
+			return;
+		}
+		for (int y = 0; y <= m_cellsY; ++y)
+		{
+			for (int x = 0; x <= m_cellsX / 2; ++x)
+			{
+				const int other = m_cellsX - x;
+				if (other == x)
+				{
+					continue;
+				}
+				std::swap(m_heights[static_cast<std::size_t>(y) * static_cast<std::size_t>(m_cellsX + 1) + static_cast<std::size_t>(x)],
+				          m_heights[static_cast<std::size_t>(y) * static_cast<std::size_t>(m_cellsX + 1) + static_cast<std::size_t>(other)]);
+				std::swap(m_alpha[static_cast<std::size_t>(y) * static_cast<std::size_t>(m_cellsX + 1) + static_cast<std::size_t>(x)],
+				          m_alpha[static_cast<std::size_t>(y) * static_cast<std::size_t>(m_cellsX + 1) + static_cast<std::size_t>(other)]);
+			}
+		}
+		std::fill(m_faceFlags.begin(), m_faceFlags.end(), 0);
+		m_dirty = true;
+	}
+
+	void Terrain::flipY()
+	{
+		if (!valid())
+		{
+			return;
+		}
+		for (int y = 0; y <= m_cellsY / 2; ++y)
+		{
+			const int other = m_cellsY - y;
+			if (other == y)
+			{
+				continue;
+			}
+			for (int x = 0; x <= m_cellsX; ++x)
+			{
+				const std::size_t a = static_cast<std::size_t>(y) * static_cast<std::size_t>(m_cellsX + 1) + static_cast<std::size_t>(x);
+				const std::size_t b = static_cast<std::size_t>(other) * static_cast<std::size_t>(m_cellsX + 1) + static_cast<std::size_t>(x);
+				std::swap(m_heights[a], m_heights[b]);
+				std::swap(m_alpha[a], m_alpha[b]);
+			}
+		}
+		std::fill(m_faceFlags.begin(), m_faceFlags.end(), 0);
+		m_dirty = true;
+	}
+
+	void Terrain::mirrorX(bool enlarge)
+	{
+		if (!valid())
+		{
+			return;
+		}
+		if (enlarge)
+		{
+			const int oldCellsX = m_cellsX;
+			const int newCellsX = oldCellsX * 2;
+			const std::size_t rowSize = static_cast<std::size_t>(newCellsX + 1);
+			std::vector<double> heights(rowSize * static_cast<std::size_t>(m_cellsY + 1), 0.0);
+			std::vector<int> alpha(rowSize * static_cast<std::size_t>(m_cellsY + 1), 0);
+			for (int y = 0; y <= m_cellsY; ++y)
+			{
+				for (int x = 0; x <= oldCellsX; ++x)
+				{
+					const double height = heightAt(x, y);
+					const int layer = layerAt(x, y);
+					heights[static_cast<std::size_t>(y) * rowSize + static_cast<std::size_t>(x)] = height;
+					alpha[static_cast<std::size_t>(y) * rowSize + static_cast<std::size_t>(x)] = layer;
+					const int mirrorX = newCellsX - x;
+					heights[static_cast<std::size_t>(y) * rowSize + static_cast<std::size_t>(mirrorX)] = height;
+					alpha[static_cast<std::size_t>(y) * rowSize + static_cast<std::size_t>(mirrorX)] = layer;
+				}
+			}
+			m_maxX += m_maxX - m_minX;
+			m_cellsX = newCellsX;
+			m_heights = std::move(heights);
+			m_alpha = std::move(alpha);
+		}
+		else
+		{
+			for (int y = 0; y <= m_cellsY; ++y)
+			{
+				for (int x = 0; x <= m_cellsX / 2; ++x)
+				{
+					const int other = m_cellsX - x;
+					if (other == x)
+					{
+						continue;
+					}
+					const std::size_t a = static_cast<std::size_t>(y) * static_cast<std::size_t>(m_cellsX + 1) + static_cast<std::size_t>(x);
+					const std::size_t b = static_cast<std::size_t>(y) * static_cast<std::size_t>(m_cellsX + 1) + static_cast<std::size_t>(other);
+					m_heights[b] = m_heights[a];
+					m_alpha[b] = m_alpha[a];
+				}
+			}
+		}
+		m_faceFlags.assign(static_cast<std::size_t>(m_cellsX) * static_cast<std::size_t>(m_cellsY), 0);
+		m_dirty = true;
+	}
+
+	void Terrain::mirrorY(bool enlarge)
+	{
+		if (!valid())
+		{
+			return;
+		}
+		if (enlarge)
+		{
+			const int oldCellsY = m_cellsY;
+			const int newCellsY = oldCellsY * 2;
+			const std::size_t rowSize = static_cast<std::size_t>(m_cellsX + 1);
+			std::vector<double> heights(rowSize * static_cast<std::size_t>(newCellsY + 1), 0.0);
+			std::vector<int> alpha(rowSize * static_cast<std::size_t>(newCellsY + 1), 0);
+			for (int y = 0; y <= oldCellsY; ++y)
+			{
+				for (int x = 0; x <= m_cellsX; ++x)
+				{
+					const double height = heightAt(x, y);
+					const int layer = layerAt(x, y);
+					heights[static_cast<std::size_t>(y) * rowSize + static_cast<std::size_t>(x)] = height;
+					alpha[static_cast<std::size_t>(y) * rowSize + static_cast<std::size_t>(x)] = layer;
+					const int mirrorY = newCellsY - y;
+					heights[static_cast<std::size_t>(mirrorY) * rowSize + static_cast<std::size_t>(x)] = height;
+					alpha[static_cast<std::size_t>(mirrorY) * rowSize + static_cast<std::size_t>(x)] = layer;
+				}
+			}
+			m_maxY += m_maxY - m_minY;
+			m_cellsY = newCellsY;
+			m_heights = std::move(heights);
+			m_alpha = std::move(alpha);
+		}
+		else
+		{
+			for (int y = 0; y <= m_cellsY / 2; ++y)
+			{
+				const int other = m_cellsY - y;
+				if (other == y)
+				{
+					continue;
+				}
+				for (int x = 0; x <= m_cellsX; ++x)
+				{
+					const std::size_t a = static_cast<std::size_t>(y) * static_cast<std::size_t>(m_cellsX + 1) + static_cast<std::size_t>(x);
+					const std::size_t b = static_cast<std::size_t>(other) * static_cast<std::size_t>(m_cellsX + 1) + static_cast<std::size_t>(x);
+					m_heights[b] = m_heights[a];
+					m_alpha[b] = m_alpha[a];
+				}
+			}
+		}
+		m_faceFlags.assign(static_cast<std::size_t>(m_cellsX) * static_cast<std::size_t>(m_cellsY), 0);
+		m_dirty = true;
+	}
+
+	void Terrain::resize(int cellsX, int cellsY, double minX, double minY, double widthX, double widthY, bool lockShape, double baseHeight, int alignX, int alignY)
+	{
+		cellsX = std::max(1, cellsX);
+		cellsY = std::max(1, cellsY);
+		widthX = std::max(1.0, widthX);
+		widthY = std::max(1.0, widthY);
+		if (!lockShape || !valid())
+		{
+			reset(cellsX, cellsY, minX, minY, minX + widthX, minY + widthY, baseHeight);
+			return;
+		}
+
+		const Terrain old = *this;
+		const double oldWidth = old.maxX() - old.minX();
+		const double oldHeight = old.maxY() - old.minY();
+		double offsetX = 0.0;
+		double offsetY = 0.0;
+		double signX = 1.0;
+		double signY = 1.0;
+		if (widthX >= oldWidth)
+		{
+			offsetX = alignX == 0 ? 0.0 : (alignX == 1 ? (widthX - oldWidth) * 0.5 : widthX - oldWidth);
+			signX = -1.0;
+		}
+		else
+		{
+			offsetX = alignX == 0 ? 0.0 : (alignX == 1 ? (oldWidth - widthX) * 0.5 : oldWidth - widthX);
+		}
+		if (widthY >= oldHeight)
+		{
+			offsetY = alignY == 0 ? 0.0 : (alignY == 1 ? (widthY - oldHeight) * 0.5 : widthY - oldHeight);
+			signY = -1.0;
+		}
+		else
+		{
+			offsetY = alignY == 0 ? 0.0 : (alignY == 1 ? (oldHeight - widthY) * 0.5 : oldHeight - widthY);
+		}
+
+		reset(cellsX, cellsY, minX, minY, minX + widthX, minY + widthY, baseHeight);
+		for (int y = 0; y <= m_cellsY; ++y)
+		{
+			for (int x = 0; x <= m_cellsX; ++x)
+			{
+				const double newX = m_minX + static_cast<double>(x) * cellWidth();
+				const double newY = m_minY + static_cast<double>(y) * cellHeight();
+				const double oldX = old.minX() + (newX - m_minX) + signX * offsetX;
+				const double oldY = old.minY() + (newY - m_minY) + signY * offsetY;
+				if (oldX >= old.minX() && oldX <= old.maxX() && oldY >= old.minY() && oldY <= old.maxY())
+				{
+					setHeight(x, y, old.heightAt(oldX, oldY));
+					const int sourceX = std::clamp(static_cast<int>(std::lround((oldX - old.minX()) / old.cellWidth())), 0, old.cellsX());
+					const int sourceY = std::clamp(static_cast<int>(std::lround((oldY - old.minY()) / old.cellHeight())), 0, old.cellsY());
+					setLayer(x, y, old.layerAt(sourceX, sourceY));
+				}
+			}
+		}
+		m_dirty = true;
+	}
+
+	void Terrain::setMaxHeight(double newMaxHeight)
+	{
+		if (!valid() || newMaxHeight <= 0.0)
+		{
+			return;
+		}
+		const double current = maxHeight();
+		if (current <= 1e-9)
+		{
+			return;
+		}
+		const double scale = newMaxHeight / current;
+		for (double& height : m_heights)
+		{
+			height *= scale;
+		}
+		m_dirty = true;
+	}
+
+	void Terrain::translate(double dx, double dy, double dz)
+	{
+		if (!valid())
+		{
+			return;
+		}
+		m_minX += dx;
+		m_maxX += dx;
+		m_minY += dy;
+		m_maxY += dy;
+		for (double& height : m_heights)
+		{
+			height += dz;
+		}
+		m_dirty = true;
+	}
+
 	bool exportTerrainMap(const Terrain& terrain, const std::string& path, const TerrainExportOptions& options, std::string& error)
 	{
 		if (!terrain.valid())
@@ -510,67 +1198,71 @@ namespace easygen
 			return false;
 		}
 
+		const std::string shaderBase = options.shaderBase.empty() ? "terrain/easygen_terrain" : stripTexturePrefix(options.shaderBase);
+		const std::string topShader = options.topShader.empty() ? "common/terrain" : options.topShader;
+		const std::string sideShader = options.sideShader.empty() ? "common/caulk" : options.sideShader;
+		const std::string remapKeys = buildRemapKeys(options, shaderBase);
+		const std::string terrainEntity = buildTerrainEntity(terrain, options, shaderBase, topShader, sideShader);
+		const std::string models = buildModelEntities(options);
+
+		if (options.insertIntoExisting)
+		{
+			std::string text;
+			if (!readText(path, text, error) || !insertWorldspawnKeys(text, remapKeys, error))
+			{
+				return false;
+			}
+			if (!text.empty() && text.back() != '\n')
+			{
+				text += '\n';
+			}
+			text += terrainEntity;
+			text += models;
+			std::ofstream out(path, std::ios::binary | std::ios::trunc);
+			if (!out)
+			{
+				error = "cannot open output file: " + path;
+				return false;
+			}
+			out << text;
+			if (!out)
+			{
+				error = "failed while writing output file: " + path;
+				return false;
+			}
+			return true;
+		}
+
 		std::ofstream out(path, std::ios::binary);
 		if (!out)
 		{
 			error = "cannot open output file: " + path;
 			return false;
 		}
-
-		const double bottom = terrain.minHeight() - 64.0;
-		const std::string shaderBase = options.shaderBase.empty() ? "terrain/easygen_terrain" : stripTexturePrefix(options.shaderBase);
-		const std::string topShader = options.topShader.empty() ? "common/terrain" : options.topShader;
 		out << "// Generated by EasyGen\n";
 		out << "{\n";
 		out << "\"classname\" \"worldspawn\"\n";
-		out << "\"gridsize\" \"64 64 128\"\n";
-
-		int remapIndex = 0;
-		for (int layer = 0; layer < options.layers; ++layer)
+		if (options.enableBreath)
 		{
-			out << "\"vertexremapshader" << remapIndex++ << "\" \"textures/" << shaderBase << '_' << layer
-			    << ";textures/" << shaderBase << ".vertex\"\n";
+			out << "\"enableBreath\" \"1\"\n";
 		}
-		for (int first = 0; first < options.layers; ++first)
+		if (options.enableDust)
 		{
-			for (int second = first + 1; second < options.layers; ++second)
-			{
-				out << "\"vertexremapshader" << remapIndex++ << "\" \"textures/" << shaderBase << '_' << first
-				    << "to" << second << ";textures/" << shaderBase << ".vertex\"\n";
-			}
+			out << "\"enableDust\" \"1\"\n";
 		}
-
+		if (!options.gridsize.empty())
+		{
+			out << "\"gridsize\" \"" << options.gridsize << "\"\n";
+		}
+		out << remapKeys;
+		out << buildSkybox(terrain, options);
 		out << "}\n";
-		out << "{\n";
-		out << "\"classname\" \"func_group\"\n";
-		out << "\"terrain\" \"1\"\n";
-		out << "\"layers\" \"" << std::max(1, options.layers) << "\"\n";
-		out << "\"shader\" \"" << shaderBase << "\"\n";
-		if (!options.alphamap.empty())
+		if (options.addPlayerStart)
 		{
-			out << "\"alphamap\" \"" << options.alphamap << "\"\n";
+			out << buildPlayerStart(terrain);
 		}
-
-		std::size_t brushIndex = 0;
-		for (int y = 0; y < terrain.cellsY(); ++y)
-		{
-			const double y0 = terrain.minY() + y * terrain.cellHeight();
-			const double y1 = y0 + terrain.cellHeight();
-			for (int x = 0; x < terrain.cellsX(); ++x)
-			{
-				const double x0 = terrain.minX() + x * terrain.cellWidth();
-				const double x1 = x0 + terrain.cellWidth();
-				const Vec3   v00{ x0, y0, terrain.heightAt(x, y) };
-				const Vec3   v10{ x1, y0, terrain.heightAt(x + 1, y) };
-				const Vec3   v01{ x0, y1, terrain.heightAt(x, y + 1) };
-				const Vec3   v11{ x1, y1, terrain.heightAt(x + 1, y + 1) };
-
-				writeTriangleBrush(out, v00, v10, v11, bottom, topShader, brushIndex++);
-				writeTriangleBrush(out, v00, v11, v01, bottom, topShader, brushIndex++);
-			}
-		}
-
-		out << "}\n";
+		out << terrainEntity;
+		out << models;
 		if (!out)
 		{
 			error = "failed while writing output file: " + path;
@@ -711,7 +1403,7 @@ namespace easygen
 			error = "cannot open shader file: " + shaderPath.string();
 			return false;
 		}
-		out << buildShader(terrain, material, shaderBase);
+		out << (options.shaderOverride.empty() ? buildShader(terrain, material, shaderBase, options.shaderTemplate) : options.shaderOverride);
 		if (!out)
 		{
 			error = "failed while writing shader file: " + shaderPath.string();

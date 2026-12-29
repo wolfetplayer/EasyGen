@@ -1,0 +1,43 @@
+#pragma once
+
+#include "easygen/core/map.hpp"
+
+#include <string>
+#include <vector>
+
+namespace easygen
+{
+	struct Md3Vertex
+	{
+		float x = 0.0f;
+		float y = 0.0f;
+		float z = 0.0f;
+		float s = 0.0f;
+		float t = 0.0f;
+	};
+
+	struct Md3Triangle
+	{
+		int a = 0;
+		int b = 0;
+		int c = 0;
+	};
+
+	struct Md3Surface
+	{
+		std::string              name;
+		std::string              shader;
+		std::vector<Md3Vertex>   vertices;
+		std::vector<Md3Triangle> triangles;
+	};
+
+	struct Md3Model
+	{
+		std::string               name;
+		std::vector<Md3Surface>   surfaces;
+		Vec3                      minBounds;
+		Vec3                      maxBounds;
+
+		bool load(const std::string& path, std::string& error);
+	};
+}

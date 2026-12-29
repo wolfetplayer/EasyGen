@@ -2,10 +2,14 @@ add_library(easygen-core STATIC
 	src/map.cpp
 	src/map_parser.cpp
 	src/map_report.cpp
+	src/mdf.cpp
+	src/modifier.cpp
+	src/model.cpp
 	src/image_io.cpp
 	src/project.cpp
 	src/reference_mesh.cpp
 	src/terrain.cpp
+	src/terrain_import.cpp
 	src/texture_library.cpp
 )
 

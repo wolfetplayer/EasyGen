@@ -2,9 +2,13 @@
 #include "easygen/core/map_report.hpp"
 #include "easygen/core/math.hpp"
 #include "easygen/core/image_io.hpp"
+#include "easygen/core/mdf.hpp"
+#include "easygen/core/model.hpp"
+#include "easygen/core/modifier.hpp"
 #include "easygen/core/project.hpp"
 #include "easygen/core/reference_mesh.hpp"
 #include "easygen/core/terrain.hpp"
+#include "easygen/core/terrain_import.hpp"
 #include "easygen/core/texture_library.hpp"
 
 #include <cmath>
@@ -387,6 +391,8 @@ namespace
 		project.terrain.reset(2, 2, -128.0, -128.0, 128.0, 128.0, 0.0);
 		project.terrain.setHeight(1, 1, 24.0);
 		project.terrain.setLayer(2, 2, 1);
+		project.terrain.swapDiagonal(0, 0);
+		project.terrain.setTriangleExcluded(1, 1, 1, true);
 		project.material.layers.resize(2);
 		project.material.layers[0].name = "Ground";
 		project.material.layers[0].texture = "textures/test/ground";
@@ -399,6 +405,7 @@ namespace
 		project.settings.terrainTopShader = "common/terrain";
 		project.settings.brushRadius = 321.0f;
 		project.settings.cameraYaw = 1.25;
+		project.models.push_back({ "models/test.md3", { 1.0, 2.0, 3.0 }, 45.0, 2.0 });
 
 		const std::filesystem::path path = std::filesystem::temp_directory_path() / "easygen-project-test.egn";
 		std::string error;
@@ -413,6 +420,339 @@ namespace
 		check(loaded.settings.activeLayer == 1, "project active layer", __LINE__);
 		check(loaded.settings.referencePath == "maps/test.map", "project reference", __LINE__);
 		check(std::fabs(loaded.settings.cameraYaw - 1.25) < 1e-6, "project camera", __LINE__);
+		check(loaded.terrain.faceInverted(0, 0), "project face inversion", __LINE__);
+		check(loaded.terrain.triangleExcluded(1, 1, 1), "project excluded triangle", __LINE__);
+		check(loaded.models.size() == 1 && loaded.models[0].path == "models/test.md3", "project model path", __LINE__);
+		check(std::fabs(loaded.models[0].origin.z - 3.0) < 1e-6, "project model origin", __LINE__);
+		std::filesystem::remove(path);
+	}
+
+	void testTerrainOperations()
+	{
+		easygen::Terrain terrain;
+		terrain.reset(2, 2, 0.0, 0.0, 128.0, 128.0, 0.0);
+		for (int y = 0; y <= 2; ++y)
+		{
+			for (int x = 0; x <= 2; ++x)
+			{
+				terrain.setHeight(x, y, static_cast<double>(x * 10 + y * 100));
+			}
+		}
+		terrain.swapDiagonal(0, 0);
+		terrain.setTriangleExcluded(0, 0, 0, true);
+		check(terrain.faceInverted(0, 0), "terrain swap diagonal", __LINE__);
+		check(terrain.triangleExcluded(0, 0, 0), "terrain exclude triangle", __LINE__);
+
+		easygen::Terrain flipped = terrain;
+		flipped.flipX();
+		check(std::fabs(flipped.heightAt(2, 0) - terrain.heightAt(0, 0)) < 1e-6, "terrain flip x", __LINE__);
+		check(!flipped.faceInverted(0, 0), "terrain flip clears face flags", __LINE__);
+
+		easygen::Terrain mirrored;
+		mirrored.reset(2, 2, 0.0, 0.0, 128.0, 128.0, 0.0);
+		mirrored.setHeight(0, 0, 10.0);
+		mirrored.mirrorX(false);
+		check(std::fabs(mirrored.heightAt(2, 0) - 10.0) < 1e-6, "terrain mirror x", __LINE__);
+		mirrored.mirrorX(true);
+		check(mirrored.cellsX() == 4, "terrain mirror x enlarge cells", __LINE__);
+		check(std::fabs(mirrored.maxX() - 256.0) < 1e-6, "terrain mirror x enlarge width", __LINE__);
+
+		easygen::Terrain resized;
+		resized.reset(2, 2, 0.0, 0.0, 128.0, 128.0, 0.0);
+		resized.setHeight(1, 1, 24.0);
+		resized.resize(4, 4, 0.0, 0.0, 256.0, 256.0, true, 0.0, 1, 1);
+		check(resized.cellsX() == 4 && resized.cellsY() == 4, "terrain locked resize cells", __LINE__);
+		check(std::fabs(resized.heightAt(2, 2) - 24.0) < 1e-6, "terrain locked resize height", __LINE__);
+
+		easygen::Terrain cropped;
+		cropped.reset(2, 2, 0.0, 0.0, 128.0, 128.0, 0.0);
+		for (int y = 0; y <= 2; ++y)
+		{
+			for (int x = 0; x <= 2; ++x)
+			{
+				cropped.setHeight(x, y, static_cast<double>(x * 10 + y * 100));
+			}
+		}
+		cropped.resize(1, 1, 0.0, 0.0, 64.0, 64.0, true, 0.0, 2, 2);
+		check(std::fabs(cropped.heightAt(0, 0) - 110.0) < 1e-6, "terrain locked crop x", __LINE__);
+		check(std::fabs(cropped.heightAt(1, 1) - 220.0) < 1e-6, "terrain locked crop corner", __LINE__);
+
+		easygen::Terrain scaled;
+		scaled.reset(2, 2, 0.0, 0.0, 128.0, 128.0, 0.0);
+		scaled.setHeight(0, 0, 100.0);
+		scaled.setMaxHeight(50.0);
+		check(std::fabs(scaled.maxHeight() - 50.0) < 1e-6, "terrain max height", __LINE__);
+		scaled.translate(64.0, 32.0, 5.0);
+		check(std::fabs(scaled.minX() - 64.0) < 1e-6, "terrain translate x", __LINE__);
+		check(std::fabs(scaled.heightAt(0, 0) - 55.0) < 1e-6, "terrain translate z", __LINE__);
+	}
+
+	void testModifiers()
+	{
+		easygen::Terrain terrain;
+		terrain.reset(8, 8, 0.0, 0.0, 512.0, 512.0, 0.0);
+		easygen::TerrainModifier modifier;
+		modifier.type = easygen::TerrainModifierType::Hill;
+		modifier.mode = easygen::TerrainModifierMode::Add;
+		modifier.x = 256.0;
+		modifier.y = 256.0;
+		modifier.radius = 256.0;
+		modifier.height = 100.0;
+		std::string error;
+		check(easygen::applyTerrainModifier(terrain, modifier, error), "modifier hill", __LINE__);
+		check(terrain.maxHeight() > 50.0, "modifier hill height", __LINE__);
+
+		modifier.type = easygen::TerrainModifierType::Level;
+		modifier.mode = easygen::TerrainModifierMode::Replace;
+		modifier.height = 40.0;
+		check(easygen::applyTerrainModifier(terrain, modifier, error), "modifier level", __LINE__);
+		check(std::fabs(terrain.heightAt(4, 4) - 40.0) < 1e-6, "modifier level height", __LINE__);
+
+		modifier.type = easygen::TerrainModifierType::Noise;
+		modifier.mode = easygen::TerrainModifierMode::Add;
+		modifier.height = 20.0;
+		modifier.seed = 7;
+		const double before = terrain.heightAt(4, 4);
+		check(easygen::applyTerrainModifier(terrain, modifier, error), "modifier noise", __LINE__);
+		check(std::fabs(terrain.heightAt(4, 4) - before) > 1e-6, "modifier noise changes height", __LINE__);
+	}
+
+	void testMdf()
+	{
+		const std::filesystem::path path = std::filesystem::temp_directory_path() / "easygen-mdf-test.mdf";
+		{
+			std::ofstream out(path, std::ios::binary);
+			out << "beginSETUP\n"
+			       "fl_modeAdd = 1\n"
+			       "fl_modeCompare = 1\n"
+			       "fl_Radius = 1\n"
+			       "description = test modifier\n"
+			       "endSETUP\n"
+			       "beginCODE\n"
+			       "ex_dist2 d,PX,PY,MX,MY\n"
+			       "sqr MR\n"
+			       "div d,MR\n"
+			       "add d,1\n"
+			       "mov NEWZ,MH\n"
+			       "div NEWZ,d\n"
+			       "endCODE\n";
+		}
+		easygen::MdfProgram program;
+		std::string error;
+		check(easygen::loadMdf(path.string(), program, error), "mdf load", __LINE__);
+		check(program.modeAdd && program.modeCompare && program.radius, "mdf setup flags", __LINE__);
+
+		easygen::Terrain terrain;
+		terrain.reset(8, 8, 0.0, 0.0, 512.0, 512.0, 0.0);
+		check(easygen::applyMdfModifier(terrain, program, 256.0, 256.0, 256.0, 100.0, 0, error), "mdf apply", __LINE__);
+		check(terrain.maxHeight() > 50.0, "mdf hill height", __LINE__);
+		std::filesystem::remove(path);
+
+		const std::filesystem::path sourceRoot = std::filesystem::path(EASYGEN_FIXTURE_DIR).parent_path().parent_path();
+		const std::filesystem::path hillPath = sourceRoot / "misc" / "modifiers" / "Hill.mdf";
+		if (std::filesystem::is_regular_file(hillPath))
+		{
+			easygen::MdfProgram hill;
+			check(easygen::loadMdf(hillPath.string(), hill, error), "legacy hill mdf load", __LINE__);
+			easygen::Terrain hillTerrain;
+			hillTerrain.reset(8, 8, 0.0, 0.0, 512.0, 512.0, 0.0);
+			check(easygen::applyMdfModifier(hillTerrain, hill, 256.0, 256.0, 256.0, 100.0, 0, error), "legacy hill mdf apply", __LINE__);
+			check(hillTerrain.maxHeight() > 50.0, "legacy hill mdf height", __LINE__);
+		}
+	}
+
+	void testTerrainImport()
+	{
+		const std::filesystem::path root = std::filesystem::temp_directory_path() / "easygen-terrain-import-test";
+		std::filesystem::remove_all(root);
+		std::filesystem::create_directories(root / "maps");
+		std::filesystem::create_directories(root / "scripts");
+		{
+			std::ofstream shader(root / "scripts" / "test.shader", std::ios::binary);
+			shader << "textures/test/terrain_0\n{\n{\nmap textures/test/ground.tga\n}\n}\n";
+			shader << "textures/test/terrain_1\n{\n{\nmap textures/test/rock.tga\n}\n}\n";
+		}
+
+		easygen::Terrain terrain;
+		terrain.reset(2, 2, 0.0, 0.0, 256.0, 256.0, 0.0);
+		for (int y = 0; y <= 2; ++y)
+		{
+			for (int x = 0; x <= 2; ++x)
+			{
+				terrain.setHeight(x, y, static_cast<double>(x * 10 + y * 20));
+			}
+		}
+		terrain.setLayer(2, 2, 1);
+		easygen::TerrainMaterial material;
+		material.layers.resize(2);
+		material.layers[0].color = { 1.0f, 0.0f, 0.0f };
+		material.layers[1].color = { 0.0f, 1.0f, 0.0f };
+		std::string error;
+		const std::filesystem::path mapPath = root / "test.map";
+		const std::filesystem::path alphaPath = root / "maps" / "test_alpha.pcx";
+		easygen::TerrainExportOptions options;
+		options.shaderBase = "test/terrain";
+		options.alphamap = "maps/test_alpha.pcx";
+		options.layers = 2;
+		check(easygen::exportAlphamapPcx(terrain, material, alphaPath.string(), error), "terrain import alpha export", __LINE__);
+		check(easygen::exportTerrainMap(terrain, mapPath.string(), options, error), "terrain import map export", __LINE__);
+
+		const easygen::Map map = easygen::parseMapFile(mapPath);
+		easygen::TerrainMapImport imported;
+		check(easygen::importTerrainFromMap(map, mapPath, root, imported, error), "terrain import", __LINE__);
+		check(imported.terrain.cellsX() == 2 && imported.terrain.cellsY() == 2, "terrain import dimensions", __LINE__);
+		check(std::fabs(imported.terrain.heightAt(2, 2) - 60.0) < 0.01, "terrain import height", __LINE__);
+		check(imported.terrain.layerAt(2, 2) == 1, "terrain import alpha", __LINE__);
+		check(imported.material.layers.size() == 2, "terrain import layers", __LINE__);
+		check(imported.material.layers[0].texture == "textures/test/ground.tga", "terrain import shader layer 0", __LINE__);
+		check(imported.material.layers[1].texture == "textures/test/rock.tga", "terrain import shader layer 1", __LINE__);
+		std::filesystem::remove_all(root);
+	}
+
+	void testExportOptions()
+	{
+		easygen::Terrain terrain;
+		terrain.reset(2, 2, 0.0, 0.0, 128.0, 128.0, 0.0);
+		easygen::TerrainMaterial material;
+		material.layers.resize(2);
+		material.layers[0].texture = "textures/test/ground";
+		material.layers[1].texture = "textures/test/rock";
+
+		easygen::TerrainExportOptions options;
+		options.shaderBase = "test/terrain";
+		options.layers = 2;
+		options.shaderTemplate = easygen::TerrainExportOptions::ShaderTemplate::Q3Map2;
+		options.thinMesh = true;
+		options.addPlayerStart = true;
+		options.enableBreath = true;
+		options.enableDust = true;
+		options.gridsize = "128 128 256";
+		options.skybox = true;
+		options.includeModels = true;
+		options.models.push_back({ "models/test.md3", { 64.0, 64.0, 0.0 }, 45.0, 2.0 });
+
+		const std::filesystem::path path = std::filesystem::temp_directory_path() / "easygen-export-options-test.map";
+		std::string error;
+		check(easygen::exportTerrainMap(terrain, path.string(), options, error), "export options map", __LINE__);
+		const easygen::Map map = easygen::parseMapFile(path);
+		check(map.entities.size() == 4, "export options entity count", __LINE__);
+		const easygen::Entity& world = map.entities[0];
+		check(world.classname() == "worldspawn", "export options worldspawn", __LINE__);
+		check(world.brushes.size() == 6, "export options skybox brushes", __LINE__);
+		check(world.find("enableBreath") != nullptr, "export options breath", __LINE__);
+		check(world.find("enableDust") != nullptr, "export options dust", __LINE__);
+		check(world.find("gridsize") != nullptr && *world.find("gridsize") == "128 128 256", "export options gridsize", __LINE__);
+		check(map.entities[1].classname() == "info_player_start", "export options player start", __LINE__);
+		check(map.entities[2].classname() == "func_group", "export options terrain", __LINE__);
+		check(map.entities[2].brushes.size() == 8, "export options terrain brushes", __LINE__);
+		check(map.entities[3].classname() == "misc_model", "export options model", __LINE__);
+
+		const std::string q3map2 = easygen::generateTerrainShader(terrain, material, "test/terrain", easygen::TerrainExportOptions::ShaderTemplate::Q3Map2);
+		check(q3map2.find("q3map_lightmapsamplesize") != std::string::npos, "q3map2 shader", __LINE__);
+		check(q3map2.find("textures/test/terrain.vertex") != std::string::npos, "q3map2 vertex shader", __LINE__);
+		const std::string wolfet = easygen::generateTerrainShader(terrain, material, "test/terrain", easygen::TerrainExportOptions::ShaderTemplate::WolfET);
+		check(wolfet.find("q3map_baseshader") != std::string::npos, "wolfet shader", __LINE__);
+		check(wolfet.find("textures/test/terrain_base") != std::string::npos, "wolfet base shader", __LINE__);
+		const std::string standard = easygen::generateTerrainShader(terrain, material, "test/terrain", easygen::TerrainExportOptions::ShaderTemplate::Standard);
+		check(standard.find("surfaceparm nolightmap") != std::string::npos, "standard shader", __LINE__);
+		const std::filesystem::path shaderRoot = std::filesystem::temp_directory_path() / "easygen-shader-override-test";
+		std::filesystem::remove_all(shaderRoot);
+		easygen::TerrainExportOptions overrideOptions = options;
+		overrideOptions.shaderOverride = "// custom shader\n";
+		check(easygen::exportTerrainMaterial(terrain, material, overrideOptions, shaderRoot.string(), "custom.shader", error), "shader override export", __LINE__);
+		const std::vector<unsigned char> customShader = readBinary(shaderRoot / "scripts" / "custom.shader");
+		check(std::string(customShader.begin(), customShader.end()) == "// custom shader\n", "shader override content", __LINE__);
+		std::filesystem::remove_all(shaderRoot);
+
+		const std::filesystem::path insertPath = std::filesystem::temp_directory_path() / "easygen-insert-test.map";
+		{
+			std::ofstream out(insertPath, std::ios::binary);
+			out << "{\n\"classname\" \"worldspawn\"\n}\n";
+		}
+		easygen::TerrainExportOptions insertOptions = options;
+		insertOptions.insertIntoExisting = true;
+		insertOptions.includeModels = false;
+		insertOptions.skybox = false;
+		check(easygen::exportTerrainMap(terrain, insertPath.string(), insertOptions, error), "insert existing map", __LINE__);
+		const easygen::Map inserted = easygen::parseMapFile(insertPath);
+		check(inserted.entities.size() == 2, "insert existing entity count", __LINE__);
+		check(inserted.entities[0].find("vertexremapshader0") != nullptr, "insert existing remap", __LINE__);
+		check(inserted.entities[1].classname() == "func_group", "insert existing terrain", __LINE__);
+		easygen::Terrain excluded = terrain;
+		excluded.setTriangleExcluded(0, 0, 0, true);
+		easygen::TerrainExportOptions triangleOptions;
+		triangleOptions.shaderBase = "test/terrain";
+		triangleOptions.layers = 2;
+		const std::filesystem::path trianglePath = std::filesystem::temp_directory_path() / "easygen-triangle-export-test.map";
+		check(easygen::exportTerrainMap(excluded, trianglePath.string(), triangleOptions, error), "triangle export", __LINE__);
+		check(easygen::parseMapFile(trianglePath).entities[1].brushes.size() == 7, "triangle exclusion export", __LINE__);
+		triangleOptions.exportAllTriangles = true;
+		check(easygen::exportTerrainMap(excluded, trianglePath.string(), triangleOptions, error), "triangle export all", __LINE__);
+		check(easygen::parseMapFile(trianglePath).entities[1].brushes.size() == 8, "triangle export all", __LINE__);
+		std::filesystem::remove(trianglePath);
+		std::filesystem::remove(path);
+		std::filesystem::remove(insertPath);
+	}
+
+	void testModelLoader()
+	{
+		const std::filesystem::path path = std::filesystem::temp_directory_path() / "easygen-model-test.md3";
+		std::ofstream out(path, std::ios::binary);
+		auto writePod = [&](const auto& value) {
+			out.write(reinterpret_cast<const char*>(&value), sizeof(value));
+		};
+		auto writeName = [&](const char* value, std::size_t size) {
+			char buffer[68]{};
+			std::strncpy(buffer, value, size - 1);
+			out.write(buffer, static_cast<std::streamsize>(size));
+		};
+		out.write("IDP3", 4);
+		writePod(static_cast<std::int32_t>(15));
+		writeName("test", 68);
+		writePod(static_cast<std::int32_t>(1));
+		writePod(static_cast<std::int32_t>(0));
+		writePod(static_cast<std::int32_t>(1));
+		writePod(static_cast<std::int32_t>(1));
+		writePod(static_cast<std::int32_t>(108));
+		writePod(static_cast<std::int32_t>(108));
+		writePod(static_cast<std::int32_t>(108));
+		writePod(static_cast<std::int32_t>(344));
+		out.write("IDP3", 4);
+		writeName("surface", 68);
+		writePod(static_cast<std::int32_t>(1));
+		writePod(static_cast<std::int32_t>(1));
+		writePod(static_cast<std::int32_t>(3));
+		writePod(static_cast<std::int32_t>(1));
+		writePod(static_cast<std::int32_t>(176));
+		writePod(static_cast<std::int32_t>(108));
+		writePod(static_cast<std::int32_t>(188));
+		writePod(static_cast<std::int32_t>(212));
+		writePod(static_cast<std::int32_t>(236));
+		writeName("common/caulk", 68);
+		writePod(static_cast<std::int32_t>(0));
+		writePod(static_cast<std::int32_t>(1));
+		writePod(static_cast<std::int32_t>(2));
+		for (int i = 0; i < 3; ++i)
+		{
+			writePod(0.0f);
+			writePod(0.0f);
+		}
+		for (int i = 0; i < 3; ++i)
+		{
+			writePod(static_cast<std::int16_t>(0));
+			writePod(static_cast<std::int16_t>(0));
+			writePod(static_cast<std::int16_t>(0));
+			writePod(static_cast<std::uint16_t>(0));
+		}
+		out.close();
+
+		easygen::Md3Model model;
+		std::string error;
+		check(model.load(path.string(), error), "model load", __LINE__);
+		check(model.surfaces.size() == 1, "model surfaces", __LINE__);
+		check(model.surfaces[0].vertices.size() == 3, "model vertices", __LINE__);
+		check(model.surfaces[0].triangles.size() == 1, "model triangles", __LINE__);
+		check(model.surfaces[0].shader == "common/caulk", "model shader", __LINE__);
 		std::filesystem::remove(path);
 	}
 
@@ -506,6 +846,12 @@ int main()
 	testHeightmap();
 	testAlphamap();
 	testProject();
+	testTerrainOperations();
+	testModifiers();
+	testMdf();
+	testTerrainImport();
+	testExportOptions();
+	testModelLoader();
 	testLegacyProject();
 
 	if (failures != 0)

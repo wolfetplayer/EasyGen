@@ -14,7 +14,9 @@ namespace easygen
 	namespace
 	{
 		constexpr char kAppName[8] = { 'E', 'A', 'S', 'Y', 'G', 'E', 'N', '\0' };
-		constexpr float kVersion = 2.0f;
+		constexpr float kVersion = 4.0f;
+		constexpr float kVersion3 = 3.0f;
+		constexpr float kVersion2 = 2.0f;
 		constexpr char kMagic[4] = { 'E', 'G', 'P', '2' };
 		constexpr std::size_t kMaxString = 4096;
 		constexpr std::uint32_t kMaxVertices = 4u * 1024u * 1024u;
@@ -168,6 +170,7 @@ namespace easygen
 			float           originZ = 0.0f;
 			std::vector<float>   heights;
 			std::vector<std::int32_t> alpha;
+			std::vector<std::uint8_t> faceFlags;
 			TerrainMaterial material;
 
 			while (true)
@@ -232,6 +235,46 @@ namespace easygen
 						{
 							error = "invalid legacy alphamap";
 							return false;
+						}
+					}
+					const std::size_t faceCount = static_cast<std::size_t>(cellsX) * static_cast<std::size_t>(cellsY);
+					if (vertexCount > kMaxVertices ||
+					    blockSize < 28 + static_cast<std::int64_t>(vertexCount) * 8 + static_cast<std::int64_t>(faceCount) * 30)
+					{
+						error = "invalid legacy terrain face data";
+						return false;
+					}
+					faceFlags.assign(faceCount, 0);
+					for (std::size_t i = 0; i < faceCount; ++i)
+					{
+						char face[28]{};
+						if (!in.read(face, sizeof(face)))
+						{
+							error = "truncated legacy terrain faces";
+							return false;
+						}
+						std::uint32_t flags = 0;
+						std::memcpy(&flags, face + 24, sizeof(flags));
+						if ((flags & 0x01u) != 0)
+						{
+							faceFlags[i] |= 0x01u;
+						}
+					}
+					std::vector<std::uint8_t> triProps(faceCount * 2, 0);
+					if (!in.read(reinterpret_cast<char*>(triProps.data()), static_cast<std::streamsize>(triProps.size())))
+					{
+						error = "truncated legacy triangle data";
+						return false;
+					}
+					for (std::size_t i = 0; i < faceCount; ++i)
+					{
+						if ((triProps[i * 2] & 0x01u) != 0)
+						{
+							faceFlags[i] |= 0x02u;
+						}
+						if ((triProps[i * 2 + 1] & 0x01u) != 0)
+						{
+							faceFlags[i] |= 0x04u;
 						}
 					}
 					haveGrid = true;
@@ -329,6 +372,25 @@ namespace easygen
 					terrain.setLayer(x, y, alpha[index]);
 				}
 			}
+			for (int y = 0; y < cellsY; ++y)
+			{
+				for (int x = 0; x < cellsX; ++x)
+				{
+					const std::uint8_t flags = faceFlags[static_cast<std::size_t>(y) * static_cast<std::size_t>(cellsX) + static_cast<std::size_t>(x)];
+					if ((flags & 0x01u) != 0)
+					{
+						terrain.swapDiagonal(x, y);
+					}
+					if ((flags & 0x02u) != 0)
+					{
+						terrain.setTriangleExcluded(x, y, 0, true);
+					}
+					if ((flags & 0x04u) != 0)
+					{
+						terrain.setTriangleExcluded(x, y, 1, true);
+					}
+				}
+			}
 			terrain.clearDirty();
 			project.terrain = terrain;
 			project.material = material;
@@ -388,6 +450,28 @@ namespace easygen
 				writePod(out, layer);
 			}
 		}
+		const std::uint32_t faceCount = static_cast<std::uint32_t>(project.terrain.cellsX() * project.terrain.cellsY());
+		writePod(out, faceCount);
+		for (int y = 0; y < project.terrain.cellsY(); ++y)
+		{
+			for (int x = 0; x < project.terrain.cellsX(); ++x)
+			{
+				std::uint8_t flags = 0;
+				if (project.terrain.faceInverted(x, y))
+				{
+					flags |= 0x01u;
+				}
+				if (project.terrain.triangleExcluded(x, y, 0))
+				{
+					flags |= 0x02u;
+				}
+				if (project.terrain.triangleExcluded(x, y, 1))
+				{
+					flags |= 0x04u;
+				}
+				writePod(out, flags);
+			}
+		}
 
 		const std::uint32_t layerCount = static_cast<std::uint32_t>(project.material.layers.size());
 		writePod(out, layerCount);
@@ -403,6 +487,17 @@ namespace easygen
 		}
 
 		writeSettings(out, project.settings);
+		const std::uint32_t modelCount = static_cast<std::uint32_t>(project.models.size());
+		writePod(out, modelCount);
+		for (const Project::Model& model : project.models)
+		{
+			writeString(out, model.path);
+			writePod(out, model.origin.x);
+			writePod(out, model.origin.y);
+			writePod(out, model.origin.z);
+			writePod(out, model.yaw);
+			writePod(out, model.scale);
+		}
 		if (!out)
 		{
 			error = "failed while writing project: " + path;
@@ -444,7 +539,7 @@ namespace easygen
 			project = std::move(legacy);
 			return true;
 		}
-		if (std::fabs(version - kVersion) > 0.001f)
+		if (std::fabs(version - kVersion) > 0.001f && std::fabs(version - kVersion3) > 0.001f && std::fabs(version - kVersion2) > 0.001f)
 		{
 			error = "legacy EasyGen project version " + std::to_string(version) + " is not supported";
 			return false;
@@ -511,6 +606,26 @@ namespace easygen
 				return false;
 			}
 		}
+		std::vector<std::uint8_t> faceFlags;
+		if (version >= 2.5f)
+		{
+			std::uint32_t faceCount = 0;
+			const std::size_t expectedFaces = static_cast<std::size_t>(cellsX) * static_cast<std::size_t>(cellsY);
+			if (!readPod(in, faceCount) || faceCount != expectedFaces)
+			{
+				error = "invalid project triangle flags: " + path;
+				return false;
+			}
+			faceFlags.resize(faceCount);
+			for (std::uint8_t& flags : faceFlags)
+			{
+				if (!readPod(in, flags) || (flags & 0xF8u) != 0)
+				{
+					error = "invalid project triangle flags: " + path;
+					return false;
+				}
+			}
+		}
 
 		std::uint32_t layerCount = 0;
 		if (!readPod(in, layerCount) || layerCount == 0 || layerCount > 256)
@@ -547,6 +662,28 @@ namespace easygen
 			error = "invalid project settings: " + path;
 			return false;
 		}
+		std::vector<Project::Model> models;
+		if (version >= 3.5f)
+		{
+			std::uint32_t modelCount = 0;
+			if (!readPod(in, modelCount) || modelCount > 4096)
+			{
+				error = "invalid project model list: " + path;
+				return false;
+			}
+			models.resize(modelCount);
+			for (Project::Model& model : models)
+			{
+				if (!readString(in, model.path) || !readPod(in, model.origin.x) || !readPod(in, model.origin.y) ||
+				    !readPod(in, model.origin.z) || !readPod(in, model.yaw) || !readPod(in, model.scale) ||
+				    !finite(model.origin.x) || !finite(model.origin.y) || !finite(model.origin.z) ||
+				    !finite(model.yaw) || !finite(model.scale))
+				{
+					error = "invalid project model: " + path;
+					return false;
+				}
+			}
+		}
 
 		Terrain terrain;
 		terrain.reset(cellsX, cellsY, minX, minY, maxX, maxY, 0.0);
@@ -559,11 +696,34 @@ namespace easygen
 				terrain.setLayer(x, y, alpha[index]);
 			}
 		}
+		if (!faceFlags.empty())
+		{
+			for (int y = 0; y < cellsY; ++y)
+			{
+				for (int x = 0; x < cellsX; ++x)
+				{
+					const std::uint8_t flags = faceFlags[static_cast<std::size_t>(y) * static_cast<std::size_t>(cellsX) + static_cast<std::size_t>(x)];
+					if ((flags & 0x01u) != 0)
+					{
+						terrain.swapDiagonal(x, y);
+					}
+					if ((flags & 0x02u) != 0)
+					{
+						terrain.setTriangleExcluded(x, y, 0, true);
+					}
+					if ((flags & 0x04u) != 0)
+					{
+						terrain.setTriangleExcluded(x, y, 1, true);
+					}
+				}
+			}
+		}
 		terrain.clearDirty();
 
 		project.terrain = terrain;
 		project.material = material;
 		project.settings = settings;
+		project.models = std::move(models);
 		return true;
 	}
 }

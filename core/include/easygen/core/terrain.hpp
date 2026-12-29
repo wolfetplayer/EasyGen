@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -68,12 +69,28 @@ namespace easygen
 		void   paintLayer(const Vec3& hit, double radius, int layer);
 		bool   raycast(const Ray& ray, Vec3& hit) const;
 		void   sculpt(const Vec3& hit, double radius, double strength, SculptTool tool, double deltaSeconds);
+		bool   faceInverted(int x, int y) const;
+		bool   triangleExcluded(int x, int y, int triangle) const;
+		void   swapDiagonal(int x, int y);
+		void   setTriangleExcluded(int x, int y, int triangle, bool excluded);
+		void   clearExcludedTriangles();
+		bool   swapDiagonalAt(const Vec3& hit);
+		bool   toggleTriangleExcludedAt(const Vec3& hit);
+		void   flipX();
+		void   flipY();
+		void   mirrorX(bool enlarge);
+		void   mirrorY(bool enlarge);
+		void   resize(int cellsX, int cellsY, double minX, double minY, double widthX, double widthY, bool lockShape, double baseHeight, int alignX, int alignY);
+		void   setMaxHeight(double newMaxHeight);
+		void   translate(double dx, double dy, double dz);
 		bool   dirty() const { return m_dirty; }
 		void   clearDirty() { m_dirty = false; }
 
 	private:
 		bool inBounds(double x, double y) const;
 		void indexRange(double x, double y, double radius, int& x0, int& x1, int& y0, int& y1) const;
+		bool cellAt(double x, double y, int& cellX, int& cellY) const;
+		std::size_t cellIndex(int x, int y) const;
 
 		int                 m_cellsX = 0;
 		int                 m_cellsY = 0;
@@ -83,18 +100,48 @@ namespace easygen
 		double              m_maxY = 0.0;
 		std::vector<double> m_heights;
 		std::vector<int>    m_alpha;
+		std::vector<std::uint8_t> m_faceFlags;
 		bool                m_dirty = false;
 	};
 
 	struct TerrainExportOptions
 	{
+		enum class ShaderTemplate
+		{
+			Standard,
+			Q3Map2,
+			WolfET
+		};
+
 		std::string topShader = "common/terrain";
+		std::string sideShader = "common/caulk";
 		std::string shaderBase;
+		std::string shaderOverride;
 		std::string alphamap;
 		int         layers = 1;
+		ShaderTemplate shaderTemplate = ShaderTemplate::Standard;
+		bool        thinMesh = false;
+		bool        exportAllTriangles = false;
+		bool        addPlayerStart = false;
+		bool        enableBreath = false;
+		bool        enableDust = false;
+		std::string gridsize = "64 64 128";
+		bool        insertIntoExisting = false;
+		bool        skybox = false;
+		std::string skyShader = "common/caulk";
+		bool        includeModels = false;
+		struct ModelPlacement
+		{
+			std::string model;
+			Vec3        origin;
+			double      yaw = 0.0;
+			double      scale = 1.0;
+		};
+		std::vector<ModelPlacement> models;
 	};
 
 	bool exportTerrainMap(const Terrain& terrain, const std::string& path, const TerrainExportOptions& options, std::string& error);
 	bool exportAlphamapPcx(const Terrain& terrain, const TerrainMaterial& material, const std::string& path, std::string& error);
 	bool exportTerrainMaterial(const Terrain& terrain, const TerrainMaterial& material, const TerrainExportOptions& options, const std::string& materialRoot, const std::string& shaderFile, std::string& error);
+	std::string generateTerrainShader(const Terrain& terrain, const TerrainMaterial& material, const std::string& shaderBase, TerrainExportOptions::ShaderTemplate shaderTemplate);
 }

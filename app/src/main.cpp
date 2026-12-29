@@ -16,9 +16,13 @@
 #include "easygen/core/map_report.hpp"
 #include "easygen/core/math.hpp"
 #include "easygen/core/image_io.hpp"
+#include "easygen/core/mdf.hpp"
+#include "easygen/core/modifier.hpp"
+#include "easygen/core/model.hpp"
 #include "easygen/core/project.hpp"
 #include "easygen/core/reference_mesh.hpp"
 #include "easygen/core/terrain.hpp"
+#include "easygen/core/terrain_import.hpp"
 #include "easygen/core/texture_library.hpp"
 
 #include "camera.hpp"
@@ -27,12 +31,14 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -52,6 +58,29 @@ namespace
 		float       minHeight = 0.0f;
 		float       maxHeight = 1024.0f;
 		bool        resize = false;
+	};
+
+	struct ModelAsset
+	{
+		std::string          path;
+		std::string          name;
+		easygen::Md3Model    model;
+	};
+
+	struct ModelInstance
+	{
+		int          assetIndex = -1;
+		easygen::Vec3 origin;
+		double       yaw = 0.0;
+		double       scale = 1.0;
+	};
+
+	struct ReferenceModelInfo
+	{
+		std::string  path;
+		easygen::Vec3 origin;
+		double       yaw = 0.0;
+		double       scale = 1.0;
 	};
 
 	struct AppState
@@ -109,11 +138,48 @@ namespace
 		std::vector<UndoState>            redoStack;
 		bool                              openHeightmapImportPopup = false;
 		std::string                       windowTitle;
+		bool                              terrainLockShape = false;
+		int                               terrainAlignX = 1;
+		int                               terrainAlignY = 1;
+		float                             terrainOriginStep = 64.0f;
+		float                             terrainMaxHeight = 0.0f;
+		bool                              mirrorEnlarge = false;
+		bool                              showExcludedTriangles = false;
+		easygen::TerrainModifier          modifier;
+		bool                              modifierPreview = false;
+		bool                              modifierPreviewDirty = false;
+		easygen::Terrain                  previewTerrain;
+		std::vector<ModelAsset>           modelAssets;
+		std::vector<ModelInstance>        modelInstances;
+		std::vector<ReferenceModelInfo>   referenceModels;
+		int                               selectedModelInstance = -1;
+		std::unordered_map<std::string, GLuint> modelTextures;
+		bool                              exportInsertExisting = false;
+		bool                              exportSkybox = false;
+		bool                              exportIncludeModels = true;
+		bool                              exportThinMesh = false;
+		bool                              exportAllTriangles = false;
+		bool                              exportAddPlayerStart = false;
+		bool                              exportEnableBreath = false;
+		bool                              exportEnableDust = false;
+		int                               exportShaderTemplate = 0;
+		char                              exportSideShader[128]{};
+		char                              exportGridsize[64]{};
+		char                              exportSkyShader[128]{};
+		bool                              openExportPopup = false;
+		bool                              openShaderPreview = false;
+		std::string                       shaderPreviewText;
+		std::vector<char>                 shaderPreviewBuffer;
+		bool                              useCustomShader = false;
+		std::string                       customShaderText;
 		double                            modelview[16]{};
 		double                            projection[16]{};
 		int                               viewport[4]{};
 		bool                              matricesValid = false;
 	};
+
+	int  addModelAsset(AppState& app, const std::string& path, std::string& error);
+	void loadReferenceModels(AppState& app);
 
 	std::size_t countLines(const std::string& text)
 	{
@@ -192,6 +258,8 @@ namespace
 		app.terrainWidthY = static_cast<float>(app.terrain.maxY() - app.terrain.minY());
 		app.terrainOriginX = static_cast<float>(app.terrain.minX());
 		app.terrainOriginY = static_cast<float>(app.terrain.minY());
+		app.terrainMaxHeight = static_cast<float>(app.terrain.maxHeight());
+		app.modifierPreviewDirty = true;
 	}
 
 	void syncLayerBuffers(AppState& app)
@@ -218,9 +286,22 @@ namespace
 		app.layerTextures.clear();
 	}
 
+	void clearModelTextures(AppState& app)
+	{
+		for (auto& entry : app.modelTextures)
+		{
+			if (entry.second != 0)
+			{
+				glDeleteTextures(1, &entry.second);
+			}
+		}
+		app.modelTextures.clear();
+	}
+
 	void reloadTextures(AppState& app)
 	{
 		clearLayerTextures(app);
+		clearModelTextures(app);
 		app.textureLibrary.clear();
 		if (app.textureRoot[0] != '\0')
 		{
@@ -359,6 +440,9 @@ namespace
 		std::snprintf(app.terrainAlphamap, sizeof(app.terrainAlphamap), "maps/%s_alpha.pcx", stem.c_str());
 		std::snprintf(app.materialOutputRoot, sizeof(app.materialOutputRoot), "%s", root.string().c_str());
 		std::snprintf(app.textureRoot, sizeof(app.textureRoot), "%s", root.string().c_str());
+		std::snprintf(app.exportSideShader, sizeof(app.exportSideShader), "%s", "common/caulk");
+		std::snprintf(app.exportGridsize, sizeof(app.exportGridsize), "%s", "64 64 128");
+		std::snprintf(app.exportSkyShader, sizeof(app.exportSkyShader), "%s", "common/caulk");
 	}
 
 	void fitTerrainToReference(AppState& app)
@@ -410,6 +494,48 @@ namespace
 		app.hasReference = true;
 		app.referencePath = path;
 		app.referenceName = std::filesystem::path(path).filename().string();
+		app.referenceModels.clear();
+		for (const easygen::Entity& entity : map.entities)
+		{
+			const std::string classname = entity.classname();
+			if (classname != "misc_model" && classname != "misc_gamemodel")
+			{
+				continue;
+			}
+			const std::string* model = entity.find("model");
+			if (model == nullptr || model->empty())
+			{
+				continue;
+			}
+			ReferenceModelInfo info;
+			info.path = *model;
+			std::replace(info.path.begin(), info.path.end(), '\\', '/');
+			const auto parse3 = [&](const char* key, double values[3]) {
+				const std::string* property = entity.find(key);
+				if (property == nullptr)
+				{
+					return;
+				}
+				std::istringstream stream(*property);
+				stream >> values[0] >> values[1] >> values[2];
+			};
+			double origin[3] = { 0.0, 0.0, 0.0 };
+			parse3("origin", origin);
+			info.origin = { origin[0], origin[1], origin[2] };
+			double angles[3] = { 0.0, 0.0, 0.0 };
+			parse3("angles", angles);
+			info.yaw = angles[1];
+			const std::string* scale = entity.find("modelscale");
+			if (scale == nullptr)
+			{
+				scale = entity.find("scale");
+			}
+			if (scale != nullptr)
+			{
+				info.scale = std::atof(scale->c_str());
+			}
+			app.referenceModels.push_back(info);
+		}
 		return true;
 	}
 
@@ -423,6 +549,7 @@ namespace
 		setDefaultExportFields(app);
 		syncLayerBuffers(app);
 		reloadTextures(app);
+		loadReferenceModels(app);
 
 		if (fitTerrain && (!app.terrain.valid() || !app.terrain.dirty()))
 		{
@@ -434,6 +561,80 @@ namespace
 		std::cout << "Loaded " << path << ": " << app.reference.triangles.size() << " triangles, "
 		          << app.referenceReport.entities << " entities, " << app.referenceReport.warnings.size() << " warnings\n";
 		return true;
+	}
+
+	std::filesystem::path resolveModelFile(const AppState& app, const std::string& path)
+	{
+		std::filesystem::path modelPath(path);
+		if (modelPath.extension().empty())
+		{
+			modelPath += ".md3";
+		}
+		if (!modelPath.is_absolute() && app.textureRoot[0] != '\0')
+		{
+			std::error_code code;
+			const std::filesystem::path direct = std::filesystem::path(app.textureRoot) / modelPath;
+			if (std::filesystem::is_regular_file(direct, code))
+			{
+				return direct;
+			}
+			return std::filesystem::path(app.textureRoot) / "models" / modelPath;
+		}
+		return modelPath;
+	}
+
+	void loadReferenceModels(AppState& app)
+	{
+		app.modelInstances.clear();
+		app.selectedModelInstance = -1;
+		for (const ReferenceModelInfo& info : app.referenceModels)
+		{
+			const std::filesystem::path candidate = resolveModelFile(app, info.path);
+			std::error_code code;
+			if (!std::filesystem::is_regular_file(candidate, code))
+			{
+				continue;
+			}
+			std::string error;
+			const int assetIndex = addModelAsset(app, candidate.string(), error);
+			if (assetIndex < 0)
+			{
+				continue;
+			}
+			ModelInstance instance;
+			instance.assetIndex = assetIndex;
+			instance.origin = info.origin;
+			instance.yaw = info.yaw;
+			instance.scale = info.scale;
+			app.modelInstances.push_back(instance);
+		}
+	}
+
+	void loadSavedModels(AppState& app, const std::vector<easygen::Project::Model>& models)
+	{
+		app.modelInstances.clear();
+		app.selectedModelInstance = -1;
+		for (const easygen::Project::Model& model : models)
+		{
+			const std::filesystem::path candidate = resolveModelFile(app, model.path);
+			std::error_code code;
+			if (!std::filesystem::is_regular_file(candidate, code))
+			{
+				continue;
+			}
+			std::string error;
+			const int assetIndex = addModelAsset(app, candidate.string(), error);
+			if (assetIndex < 0)
+			{
+				continue;
+			}
+			ModelInstance instance;
+			instance.assetIndex = assetIndex;
+			instance.origin = model.origin;
+			instance.yaw = model.yaw;
+			instance.scale = model.scale;
+			app.modelInstances.push_back(instance);
+		}
 	}
 
 	std::string openMapDialog()
@@ -609,6 +810,19 @@ namespace
 		settings.cameraYaw = app.camera.yaw;
 		settings.cameraPitch = app.camera.pitch;
 		settings.cameraFov = app.camera.fovY;
+		for (const ModelInstance& instance : app.modelInstances)
+		{
+			if (instance.assetIndex < 0 || instance.assetIndex >= static_cast<int>(app.modelAssets.size()))
+			{
+				continue;
+			}
+			project.models.push_back({
+				app.modelAssets[static_cast<std::size_t>(instance.assetIndex)].path,
+				instance.origin,
+				instance.yaw,
+				instance.scale
+			});
+		}
 		return project;
 	}
 
@@ -635,7 +849,7 @@ namespace
 		app.brushRadius = settings.brushRadius;
 		app.brushStrength = settings.brushStrength;
 		app.flySpeed = settings.flySpeed;
-		app.sculptTool = std::clamp(settings.sculptTool, 0, 4);
+		app.sculptTool = std::clamp(settings.sculptTool, 0, 6);
 		app.textureScale = settings.textureScale;
 		app.heightmapMin = settings.heightmapMin;
 		app.heightmapMax = settings.heightmapMax;
@@ -644,6 +858,15 @@ namespace
 		app.camera.pitch = settings.cameraPitch;
 		app.camera.fovY = settings.cameraFov;
 		app.strokeActive = false;
+		app.modifierPreview = false;
+		app.previewTerrain = easygen::Terrain{};
+		app.useCustomShader = false;
+		app.customShaderText.clear();
+		app.modelAssets.clear();
+		app.modelInstances.clear();
+		app.referenceModels.clear();
+		app.selectedModelInstance = -1;
+		clearModelTextures(app);
 		app.undoStack.clear();
 		app.redoStack.clear();
 		app.reference = easygen::ReferenceMesh{};
@@ -653,6 +876,9 @@ namespace
 		app.referenceName = std::filesystem::path(settings.referencePath).filename().string();
 		syncTerrainFields(app);
 		reloadTextures(app);
+		app.modifier = easygen::TerrainModifier{};
+		app.modifier.x = (app.terrain.minX() + app.terrain.maxX()) * 0.5;
+		app.modifier.y = (app.terrain.minY() + app.terrain.maxY()) * 0.5;
 
 		std::string referenceError;
 		if (!settings.referencePath.empty() && !loadReferenceGeometry(app, settings.referencePath, referenceError))
@@ -662,6 +888,14 @@ namespace
 		else
 		{
 			app.status = recovered ? "Recovered autosave" : "Opened project: " + std::filesystem::path(path).filename().string();
+		}
+		if (project.models.empty())
+		{
+			loadReferenceModels(app);
+		}
+		else
+		{
+			loadSavedModels(app, project.models);
 		}
 		app.projectPath = recovered ? std::string() : path;
 		app.dirty = recovered;
@@ -814,10 +1048,38 @@ namespace
 		app.hideUtility = true;
 		app.referenceOpacity = 0.78f;
 		app.writeMaterialFiles = true;
+		app.terrainLockShape = false;
+		app.terrainAlignX = 1;
+		app.terrainAlignY = 1;
+		app.terrainMaxHeight = 0.0f;
+		app.modifierPreview = false;
+		app.modifierPreviewDirty = false;
+		app.previewTerrain = easygen::Terrain{};
+		app.modifier = easygen::TerrainModifier{};
+		app.modelAssets.clear();
+		app.modelInstances.clear();
+		app.referenceModels.clear();
+		app.selectedModelInstance = -1;
+		clearModelTextures(app);
+		app.exportInsertExisting = false;
+		app.exportSkybox = false;
+		app.exportThinMesh = false;
+		app.exportAllTriangles = false;
+		app.exportAddPlayerStart = false;
+		app.exportEnableBreath = false;
+		app.exportEnableDust = false;
+		app.exportIncludeModels = true;
+		app.exportShaderTemplate = 0;
+		app.mirrorEnlarge = false;
+		app.showExcludedTriangles = false;
+		app.useCustomShader = false;
+		app.customShaderText.clear();
 		setDefaultExportFields(app);
 		syncTerrainFields(app);
 		reloadTextures(app);
 		fitCamera(app);
+		app.modifier.x = (app.terrain.minX() + app.terrain.maxX()) * 0.5;
+		app.modifier.y = (app.terrain.minY() + app.terrain.maxY()) * 0.5;
 		clearAutosave();
 		updateWindowTitle(app);
 		app.status = "New project";
@@ -998,6 +1260,97 @@ namespace
 		app.status = "Imported alphamap: " + path;
 	}
 
+	void importExistingTerrain(AppState& app)
+	{
+		const std::string path = openFileDialog(
+			"Import terrain from map",
+			"Radiant map (*.map)\0*.map\0All files (*.*)\0*.*\0",
+			"map");
+		if (path.empty())
+		{
+			return;
+		}
+		std::string text;
+		std::string error;
+		if (!readTextFile(path, text, error))
+		{
+			showError(app, error);
+			return;
+		}
+		easygen::Map map;
+		try
+		{
+			map = easygen::parseMap(text, path);
+		}
+		catch (const std::exception& exception)
+		{
+			showError(app, exception.what());
+			return;
+		}
+		std::filesystem::path gameRoot;
+		if (app.materialOutputRoot[0] != '\0')
+		{
+			gameRoot = app.materialOutputRoot;
+		}
+		else
+		{
+			const std::filesystem::path mapPath(path);
+			gameRoot = mapPath.parent_path().filename().string() == "maps" ? mapPath.parent_path().parent_path() : mapPath.parent_path();
+		}
+		easygen::TerrainMapImport imported;
+		if (!easygen::importTerrainFromMap(map, path, gameRoot, imported, error))
+		{
+			showError(app, error);
+			app.status = "Failed to import terrain: " + error;
+			return;
+		}
+		if (imported.material.layers.size() > app.layerTextureBuffers.size())
+		{
+			showError(app, "terrain uses more than " + std::to_string(app.layerTextureBuffers.size()) + " layers");
+			return;
+		}
+		pushUndo(app);
+		app.terrain = std::move(imported.terrain);
+		app.material = std::move(imported.material);
+		app.activeLayer = 0;
+		if (app.textureRoot[0] == '\0')
+		{
+			std::snprintf(app.textureRoot, sizeof(app.textureRoot), "%s", gameRoot.string().c_str());
+		}
+		if (app.materialOutputRoot[0] == '\0')
+		{
+			std::snprintf(app.materialOutputRoot, sizeof(app.materialOutputRoot), "%s", gameRoot.string().c_str());
+		}
+		if (!imported.shaderName.empty())
+		{
+			const std::size_t slash = imported.shaderName.find_last_of('/');
+			const std::string folder = slash == std::string::npos ? std::string() : imported.shaderName.substr(0, slash);
+			const std::string name = slash == std::string::npos ? imported.shaderName : imported.shaderName.substr(slash + 1);
+			std::snprintf(app.terrainShaderFolder, sizeof(app.terrainShaderFolder), "%s", folder.c_str());
+			std::snprintf(app.terrainShaderName, sizeof(app.terrainShaderName), "%s", name.c_str());
+		}
+		if (!imported.alphamapPath.empty())
+		{
+			std::snprintf(app.terrainAlphamap, sizeof(app.terrainAlphamap), "%s", imported.alphamapPath.c_str());
+		}
+		app.modifierPreview = false;
+		app.previewTerrain = easygen::Terrain{};
+		app.heightmapMin = static_cast<float>(app.terrain.minHeight());
+		app.heightmapMax = static_cast<float>(app.terrain.maxHeight());
+		syncTerrainFields(app);
+		reloadTextures(app);
+		app.modifier.x = (app.terrain.minX() + app.terrain.maxX()) * 0.5;
+		app.modifier.y = (app.terrain.minY() + app.terrain.maxY()) * 0.5;
+		fitCamera(app);
+		app.dirty = true;
+		updateWindowTitle(app);
+		app.status = "Imported terrain from " + std::filesystem::path(path).filename().string();
+		if (!imported.warnings.empty())
+		{
+			app.status += " (" + std::to_string(imported.warnings.size()) + " warnings)";
+		}
+	}
+
 	void exportAlphamap(AppState& app)
 	{
 		if (!app.terrain.valid())
@@ -1048,6 +1401,45 @@ namespace
 		app.status = "Loaded reference: " + app.referenceName;
 	}
 
+	easygen::TerrainExportOptions makeExportOptions(const AppState& app)
+	{
+		easygen::TerrainExportOptions options;
+		options.topShader = app.terrainTopShader;
+		options.sideShader = app.exportSideShader;
+		options.shaderBase = std::string(app.terrainShaderFolder) + "/" + app.terrainShaderName;
+		if (options.shaderBase == "/")
+		{
+			options.shaderBase = "terrain/terrain";
+		}
+		options.alphamap = app.terrainAlphamap;
+		if (options.alphamap.empty())
+		{
+			options.alphamap = "maps/terrain_alpha.pcx";
+		}
+		options.layers = static_cast<int>(app.material.layers.size());
+		options.shaderOverride = app.useCustomShader ? app.customShaderText : std::string();
+		options.shaderTemplate = static_cast<easygen::TerrainExportOptions::ShaderTemplate>(std::clamp(app.exportShaderTemplate, 0, 2));
+		options.thinMesh = app.exportThinMesh;
+		options.exportAllTriangles = app.exportAllTriangles;
+		options.addPlayerStart = app.exportAddPlayerStart;
+		options.enableBreath = app.exportEnableBreath;
+		options.enableDust = app.exportEnableDust;
+		options.gridsize = app.exportGridsize;
+		options.insertIntoExisting = app.exportInsertExisting;
+		options.skybox = app.exportSkybox;
+		options.skyShader = app.exportSkyShader;
+		options.includeModels = app.exportIncludeModels;
+		for (const ModelInstance& instance : app.modelInstances)
+		{
+			if (instance.assetIndex < 0 || instance.assetIndex >= static_cast<int>(app.modelAssets.size()))
+			{
+				continue;
+			}
+			options.models.push_back({ app.modelAssets[static_cast<std::size_t>(instance.assetIndex)].path, instance.origin, instance.yaw, instance.scale });
+		}
+		return options;
+	}
+
 	void exportTerrain(AppState& app)
 	{
 		if (!app.terrain.valid())
@@ -1067,25 +1459,15 @@ namespace
 			const std::filesystem::path referencePath(app.referencePath);
 			suggested = (referencePath.parent_path() / (referencePath.stem().string() + "_terrain.map")).string();
 		}
-		const std::string path = saveMapDialog(suggested);
+		const std::string path = app.exportInsertExisting
+			? openFileDialog("Insert terrain into existing map", "Radiant map (*.map)\0*.map\0All files (*.*)\0*.*\0", "map")
+			: saveMapDialog(suggested);
 		if (path.empty())
 		{
 			return;
 		}
 
-		easygen::TerrainExportOptions options;
-		options.topShader = app.terrainTopShader;
-		options.shaderBase = std::string(app.terrainShaderFolder) + "/" + app.terrainShaderName;
-		if (options.shaderBase == "/")
-		{
-			options.shaderBase = "terrain/terrain";
-		}
-		options.alphamap = app.terrainAlphamap;
-		if (options.alphamap.empty())
-		{
-			options.alphamap = "maps/terrain_alpha.pcx";
-		}
-		options.layers = static_cast<int>(app.material.layers.size());
+		easygen::TerrainExportOptions options = makeExportOptions(app);
 		std::string error;
 		if (app.writeMaterialFiles)
 		{
@@ -1120,19 +1502,22 @@ namespace
 		app.terrainCellsY = std::clamp(app.terrainCellsY, 2, 512);
 		const double widthX = std::max(64.0, static_cast<double>(app.terrainWidthX));
 		const double widthY = std::max(64.0, static_cast<double>(app.terrainWidthY));
-		app.terrain.reset(
+		app.terrain.resize(
 			app.terrainCellsX,
 			app.terrainCellsY,
 			app.terrainOriginX,
 			app.terrainOriginY,
-			app.terrainOriginX + widthX,
-			app.terrainOriginY + widthY,
-			app.terrainOriginZ);
+			widthX,
+			widthY,
+			app.terrainLockShape,
+			app.terrainOriginZ,
+			app.terrainAlignX,
+			app.terrainAlignY);
 		syncTerrainFields(app);
 		fitCamera(app);
 		app.dirty = true;
 		updateWindowTitle(app);
-		app.status = "Applied terrain size";
+		app.status = app.terrainLockShape ? "Applied terrain size with preserved shape" : "Applied terrain size";
 	}
 
 	void fitTerrain(AppState& app)
@@ -1153,9 +1538,276 @@ namespace
 		}
 	}
 
-	void drawTerrain(const AppState& app)
+	void applyTerrainMaxHeight(AppState& app)
 	{
-		if (!app.terrain.valid())
+		pushUndo(app);
+		app.terrain.setMaxHeight(app.terrainMaxHeight);
+		syncTerrainFields(app);
+		app.modifierPreviewDirty = true;
+		app.dirty = true;
+		updateWindowTitle(app);
+		app.status = "Applied maximum terrain height";
+	}
+
+	void flipTerrainX(AppState& app)
+	{
+		pushUndo(app);
+		app.terrain.flipX();
+		app.modifierPreviewDirty = true;
+		app.dirty = true;
+		updateWindowTitle(app);
+		app.status = "Flipped terrain on X";
+	}
+
+	void flipTerrainY(AppState& app)
+	{
+		pushUndo(app);
+		app.terrain.flipY();
+		app.modifierPreviewDirty = true;
+		app.dirty = true;
+		updateWindowTitle(app);
+		app.status = "Flipped terrain on Y";
+	}
+
+	void mirrorTerrainX(AppState& app, bool enlarge)
+	{
+		pushUndo(app);
+		app.terrain.mirrorX(enlarge);
+		syncTerrainFields(app);
+		app.modifierPreviewDirty = true;
+		app.dirty = true;
+		updateWindowTitle(app);
+		app.status = enlarge ? "Mirrored terrain on X and enlarged" : "Mirrored terrain on X";
+	}
+
+	void mirrorTerrainY(AppState& app, bool enlarge)
+	{
+		pushUndo(app);
+		app.terrain.mirrorY(enlarge);
+		syncTerrainFields(app);
+		app.modifierPreviewDirty = true;
+		app.dirty = true;
+		updateWindowTitle(app);
+		app.status = enlarge ? "Mirrored terrain on Y and enlarged" : "Mirrored terrain on Y";
+	}
+
+	void translateTerrain(AppState& app, double dx, double dy, double dz)
+	{
+		pushUndo(app);
+		app.terrain.translate(dx, dy, dz);
+		syncTerrainFields(app);
+		app.modifierPreviewDirty = true;
+		app.dirty = true;
+		updateWindowTitle(app);
+		app.status = "Moved terrain origin";
+	}
+
+	void clearExcludedTriangles(AppState& app)
+	{
+		pushUndo(app);
+		app.terrain.clearExcludedTriangles();
+		app.dirty = true;
+		updateWindowTitle(app);
+		app.status = "Cleared excluded triangles";
+	}
+
+	std::string modelExportPath(const AppState& app, const std::string& path)
+	{
+		const std::filesystem::path modelPath(path);
+		if (app.textureRoot[0] != '\0')
+		{
+			std::error_code code;
+			const std::filesystem::path relative = std::filesystem::relative(modelPath, std::filesystem::path(app.textureRoot), code);
+			if (!code && !relative.empty() && relative.generic_string().rfind("..", 0) != 0)
+			{
+				return relative.generic_string();
+			}
+		}
+		return modelPath.generic_string();
+	}
+
+	int addModelAsset(AppState& app, const std::string& path, std::string& error)
+	{
+		const std::string exportPath = modelExportPath(app, path);
+		for (std::size_t i = 0; i < app.modelAssets.size(); ++i)
+		{
+			if (app.modelAssets[i].path == exportPath)
+			{
+				return static_cast<int>(i);
+			}
+		}
+		ModelAsset asset;
+		asset.path = exportPath;
+		asset.name = std::filesystem::path(path).filename().string();
+		if (!asset.model.load(path, error))
+		{
+			return -1;
+		}
+		app.modelAssets.push_back(std::move(asset));
+		return static_cast<int>(app.modelAssets.size()) - 1;
+	}
+
+	void addModelInstance(AppState& app, int assetIndex)
+	{
+		if (assetIndex < 0 || assetIndex >= static_cast<int>(app.modelAssets.size()))
+		{
+			return;
+		}
+		ModelInstance instance;
+		instance.assetIndex = assetIndex;
+		const double x = (app.terrain.minX() + app.terrain.maxX()) * 0.5;
+		const double y = (app.terrain.minY() + app.terrain.maxY()) * 0.5;
+		instance.origin = { x, y, app.terrain.heightAt(x, y) };
+		app.modelInstances.push_back(instance);
+		app.selectedModelInstance = static_cast<int>(app.modelInstances.size()) - 1;
+		app.dirty = true;
+		updateWindowTitle(app);
+	}
+
+	void loadModelInteractive(AppState& app)
+	{
+		const std::string path = openFileDialog(
+			"Load MD3 model",
+			"MD3 model (*.md3)\0*.md3\0All files (*.*)\0*.*\0",
+			"md3");
+		if (path.empty())
+		{
+			return;
+		}
+		std::string error;
+		const int assetIndex = addModelAsset(app, path, error);
+		if (assetIndex < 0)
+		{
+			showError(app, error);
+			app.status = "Failed to load model: " + error;
+			return;
+		}
+		addModelInstance(app, assetIndex);
+		app.status = "Loaded model: " + app.modelAssets[static_cast<std::size_t>(assetIndex)].name;
+	}
+
+	void loadMdfInteractive(AppState& app)
+	{
+		const std::string path = openFileDialog(
+			"Load EasyGen modifier",
+			"EasyGen modifier (*.mdf)\0*.mdf\0All files (*.*)\0*.*\0",
+			"mdf");
+		if (path.empty())
+		{
+			return;
+		}
+		auto program = std::make_shared<easygen::MdfProgram>();
+		std::string error;
+		if (!easygen::loadMdf(path, *program, error))
+		{
+			showError(app, error);
+			app.status = "Failed to load MDF: " + error;
+			return;
+		}
+		app.modifier.program = std::move(program);
+		app.modifier.type = easygen::TerrainModifierType::Mdf;
+		app.modifier.mode = app.modifier.program->modeAdd
+			? easygen::TerrainModifierMode::Add
+			: (app.modifier.program->modeCompare ? easygen::TerrainModifierMode::Compare : easygen::TerrainModifierMode::Replace);
+		if (app.modifier.radius <= 0.0)
+		{
+			app.modifier.radius = 512.0;
+		}
+		app.modifierPreviewDirty = true;
+		app.status = "Loaded MDF: " + app.modifier.program->name;
+	}
+
+	void placeModelAtView(AppState& app, int index)
+	{
+		if (index < 0 || index >= static_cast<int>(app.modelInstances.size()))
+		{
+			return;
+		}
+		easygen::Ray ray{ app.camera.position, app.camera.forward() };
+		easygen::Vec3 hit;
+		if (app.terrain.raycast(ray, hit))
+		{
+			app.modelInstances[static_cast<std::size_t>(index)].origin = hit;
+			app.dirty = true;
+			updateWindowTitle(app);
+			app.status = "Placed model at view center";
+		}
+	}
+
+	void removeModelInstance(AppState& app)
+	{
+		if (app.selectedModelInstance < 0 || app.selectedModelInstance >= static_cast<int>(app.modelInstances.size()))
+		{
+			return;
+		}
+		app.modelInstances.erase(app.modelInstances.begin() + app.selectedModelInstance);
+		app.selectedModelInstance = std::min(app.selectedModelInstance, static_cast<int>(app.modelInstances.size()) - 1);
+		app.dirty = true;
+		updateWindowTitle(app);
+		app.status = "Removed model";
+	}
+
+	void updateModifierPreview(AppState& app)
+	{
+		if (!app.modifierPreview || !app.terrain.valid())
+		{
+			app.modifierPreviewDirty = false;
+			return;
+		}
+		app.previewTerrain = app.terrain;
+		std::string error;
+		if (!easygen::applyTerrainModifier(app.previewTerrain, app.modifier, error))
+		{
+			app.modifierPreview = false;
+			app.previewTerrain = easygen::Terrain{};
+			app.status = "Modifier preview failed: " + error;
+		}
+		app.modifierPreviewDirty = false;
+	}
+
+	void applyModifier(AppState& app)
+	{
+		easygen::Terrain result = app.terrain;
+		if (!(app.modifierPreview && app.previewTerrain.valid() && !app.modifierPreviewDirty))
+		{
+			std::string error;
+			if (!easygen::applyTerrainModifier(result, app.modifier, error))
+			{
+				showError(app, error);
+				app.status = "Failed to apply modifier: " + error;
+				return;
+			}
+		}
+		else
+		{
+			result = app.previewTerrain;
+		}
+		pushUndo(app);
+		app.terrain = std::move(result);
+		app.modifierPreview = false;
+		app.previewTerrain = easygen::Terrain{};
+		syncTerrainFields(app);
+		app.dirty = true;
+		updateWindowTitle(app);
+		app.status = "Applied modifier";
+	}
+
+	void placeModifierAtView(AppState& app)
+	{
+		easygen::Ray ray{ app.camera.position, app.camera.forward() };
+		easygen::Vec3 hit;
+		if (app.terrain.raycast(ray, hit))
+		{
+			app.modifier.x = hit.x;
+			app.modifier.y = hit.y;
+			app.modifierPreviewDirty = true;
+			app.status = "Placed modifier at view center";
+		}
+	}
+
+	void drawTerrain(const AppState& app, const easygen::Terrain& terrain)
+	{
+		if (!terrain.valid())
 		{
 			return;
 		}
@@ -1227,13 +1879,13 @@ namespace
 				}
 				glBegin(GL_TRIANGLES);
 				glColor4f(shade, shade, shade, alphaA);
-				glTexCoord2d((a.x - app.terrain.minX()) / tile, (a.y - app.terrain.minY()) / tile);
+				glTexCoord2d((a.x - terrain.minX()) / tile, (a.y - terrain.minY()) / tile);
 				glVertex3d(a.x, a.y, a.z);
 				glColor4f(shade, shade, shade, alphaB);
-				glTexCoord2d((b.x - app.terrain.minX()) / tile, (b.y - app.terrain.minY()) / tile);
+				glTexCoord2d((b.x - terrain.minX()) / tile, (b.y - terrain.minY()) / tile);
 				glVertex3d(b.x, b.y, b.z);
 				glColor4f(shade, shade, shade, alphaC);
-				glTexCoord2d((c.x - app.terrain.minX()) / tile, (c.y - app.terrain.minY()) / tile);
+				glTexCoord2d((c.x - terrain.minX()) / tile, (c.y - terrain.minY()) / tile);
 				glVertex3d(c.x, c.y, c.z);
 				glEnd();
 			};
@@ -1286,33 +1938,38 @@ namespace
 			glDisable(GL_TEXTURE_2D);
 		}
 
-		for (int y = 0; y < app.terrain.cellsY(); ++y)
+		for (int y = 0; y < terrain.cellsY(); ++y)
 		{
-			const double y0 = app.terrain.minY() + y * app.terrain.cellHeight();
-			const double y1 = y0 + app.terrain.cellHeight();
-			for (int x = 0; x < app.terrain.cellsX(); ++x)
+			const double y0 = terrain.minY() + y * terrain.cellHeight();
+			const double y1 = y0 + terrain.cellHeight();
+			for (int x = 0; x < terrain.cellsX(); ++x)
 			{
-				const double x0 = app.terrain.minX() + x * app.terrain.cellWidth();
-				const double x1 = x0 + app.terrain.cellWidth();
-				const easygen::Vec3 v00{ x0, y0, app.terrain.heightAt(x, y) };
-				const easygen::Vec3 v10{ x1, y0, app.terrain.heightAt(x + 1, y) };
-				const easygen::Vec3 v01{ x0, y1, app.terrain.heightAt(x, y + 1) };
-				const easygen::Vec3 v11{ x1, y1, app.terrain.heightAt(x + 1, y + 1) };
-				const int l00 = app.terrain.layerAt(x, y);
-				const int l10 = app.terrain.layerAt(x + 1, y);
-				const int l01 = app.terrain.layerAt(x, y + 1);
-				const int l11 = app.terrain.layerAt(x + 1, y + 1);
+				const double x0 = terrain.minX() + x * terrain.cellWidth();
+				const double x1 = x0 + terrain.cellWidth();
+				const easygen::Vec3 v00{ x0, y0, terrain.heightAt(x, y) };
+				const easygen::Vec3 v10{ x1, y0, terrain.heightAt(x + 1, y) };
+				const easygen::Vec3 v01{ x0, y1, terrain.heightAt(x, y + 1) };
+				const easygen::Vec3 v11{ x1, y1, terrain.heightAt(x + 1, y + 1) };
+				const int l00 = terrain.layerAt(x, y);
+				const int l10 = terrain.layerAt(x + 1, y);
+				const int l01 = terrain.layerAt(x, y + 1);
+				const int l11 = terrain.layerAt(x + 1, y + 1);
+				const bool inverted = terrain.faceInverted(x, y);
 
 				const easygen::Vec3 triangles[2][3] = {
-					{ v00, v10, v11 },
-					{ v00, v11, v01 }
+					{ v00, v10, inverted ? v01 : v11 },
+					{ inverted ? v10 : v00, v11, v01 }
 				};
 				const int layers[2][3] = {
-					{ l00, l10, l11 },
-					{ l00, l11, l01 }
+					{ l00, l10, inverted ? l01 : l11 },
+					{ inverted ? l10 : l00, l11, l01 }
 				};
 				for (int index = 0; index < 2; ++index)
 				{
+					if (terrain.triangleExcluded(x, y, index))
+					{
+						continue;
+					}
 					const auto& triangle = triangles[index];
 					easygen::Vec3 normal = easygen::normalize(easygen::cross(triangle[1] - triangle[0], triangle[2] - triangle[0]));
 					if (normal.z < 0.0)
@@ -1330,6 +1987,50 @@ namespace
 					}
 				}
 			}
+		}
+		if (app.showExcludedTriangles)
+		{
+			glDisable(GL_TEXTURE_2D);
+			glDisable(GL_BLEND);
+			glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+			glColor3f(1.0f, 0.15f, 0.15f);
+			for (int y = 0; y < terrain.cellsY(); ++y)
+			{
+				const double y0 = terrain.minY() + y * terrain.cellHeight();
+				const double y1 = y0 + terrain.cellHeight();
+				for (int x = 0; x < terrain.cellsX(); ++x)
+				{
+					if (!terrain.triangleExcluded(x, y, 0) && !terrain.triangleExcluded(x, y, 1))
+					{
+						continue;
+					}
+					const double x0 = terrain.minX() + x * terrain.cellWidth();
+					const double x1 = x0 + terrain.cellWidth();
+					const easygen::Vec3 v00{ x0, y0, terrain.heightAt(x, y) };
+					const easygen::Vec3 v10{ x1, y0, terrain.heightAt(x + 1, y) };
+					const easygen::Vec3 v01{ x0, y1, terrain.heightAt(x, y + 1) };
+					const easygen::Vec3 v11{ x1, y1, terrain.heightAt(x + 1, y + 1) };
+					const bool inverted = terrain.faceInverted(x, y);
+					const easygen::Vec3 triangles[2][3] = {
+						{ v00, v10, inverted ? v01 : v11 },
+						{ inverted ? v10 : v00, v11, v01 }
+					};
+					for (int index = 0; index < 2; ++index)
+					{
+						if (!terrain.triangleExcluded(x, y, index))
+						{
+							continue;
+						}
+						glBegin(GL_TRIANGLES);
+						for (const easygen::Vec3& vertex : triangles[index])
+						{
+							glVertex3d(vertex.x, vertex.y, vertex.z);
+						}
+						glEnd();
+					}
+				}
+			}
+			glPolygonMode(GL_FRONT_AND_BACK, app.terrainWireframe ? GL_LINE : GL_FILL);
 		}
 		glDisable(GL_BLEND);
 		glDisable(GL_TEXTURE_2D);
@@ -1366,6 +2067,92 @@ namespace
 		glDisable(GL_BLEND);
 	}
 
+	GLuint modelTexture(AppState& app, const std::string& shader)
+	{
+		if (shader.empty())
+		{
+			return 0;
+		}
+		const auto cached = app.modelTextures.find(shader);
+		if (cached != app.modelTextures.end())
+		{
+			return cached->second;
+		}
+		const auto image = app.textureLibrary.load(shader);
+		if (!image)
+		{
+			app.modelTextures.emplace(shader, 0);
+			return 0;
+		}
+		GLuint texture = 0;
+		glGenTextures(1, &texture);
+		glBindTexture(GL_TEXTURE_2D, texture);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+		gluBuild2DMipmaps(GL_TEXTURE_2D, GL_RGBA, image->width, image->height, GL_RGBA, GL_UNSIGNED_BYTE, image->rgba.data());
+		app.modelTextures.emplace(shader, texture);
+		return texture;
+	}
+
+	void drawModels(AppState& app)
+	{
+		if (app.modelInstances.empty())
+		{
+			return;
+		}
+		glEnable(GL_DEPTH_TEST);
+		glDisable(GL_BLEND);
+		glShadeModel(GL_FLAT);
+		for (const ModelInstance& instance : app.modelInstances)
+		{
+			if (instance.assetIndex < 0 || instance.assetIndex >= static_cast<int>(app.modelAssets.size()))
+			{
+				continue;
+			}
+			const easygen::Md3Model& model = app.modelAssets[static_cast<std::size_t>(instance.assetIndex)].model;
+			glPushMatrix();
+			glTranslated(instance.origin.x, instance.origin.y, instance.origin.z);
+			glRotated(instance.yaw, 0.0, 0.0, 1.0);
+			glScaled(instance.scale, instance.scale, instance.scale);
+			for (const easygen::Md3Surface& surface : model.surfaces)
+			{
+				const GLuint texture = modelTexture(app, surface.shader);
+				if (texture != 0)
+				{
+					glEnable(GL_TEXTURE_2D);
+					glBindTexture(GL_TEXTURE_2D, texture);
+					glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+					glColor3f(1.0f, 1.0f, 1.0f);
+				}
+				else
+				{
+					glDisable(GL_TEXTURE_2D);
+					glColor3f(0.72f, 0.72f, 0.72f);
+				}
+				glBegin(GL_TRIANGLES);
+				for (const easygen::Md3Triangle& triangle : surface.triangles)
+				{
+					const int indices[3] = { triangle.a, triangle.b, triangle.c };
+					for (const int index : indices)
+					{
+						if (index < 0 || index >= static_cast<int>(surface.vertices.size()))
+						{
+							continue;
+						}
+						const easygen::Md3Vertex& vertex = surface.vertices[static_cast<std::size_t>(index)];
+						glTexCoord2f(vertex.s, 1.0f - vertex.t);
+						glVertex3f(vertex.x, vertex.y, vertex.z);
+					}
+				}
+				glEnd();
+			}
+			glPopMatrix();
+		}
+		glDisable(GL_TEXTURE_2D);
+	}
+
 	void renderScene(AppState& app, int width, int height)
 	{
 		if (width <= 0 || height <= 0)
@@ -1395,8 +2182,14 @@ namespace
 		glGetIntegerv(GL_VIEWPORT, app.viewport);
 		app.matricesValid = true;
 
-		drawTerrain(app);
+		if (app.modifierPreview && app.modifierPreviewDirty)
+		{
+			updateModifierPreview(app);
+		}
+		const easygen::Terrain& terrain = app.modifierPreview && app.previewTerrain.valid() ? app.previewTerrain : app.terrain;
+		drawTerrain(app, terrain);
 		drawReference(app);
+		drawModels(app);
 	}
 
 	bool computeRay(const AppState& app, const ImGuiIO& io, easygen::Ray& ray)
@@ -1501,32 +2294,54 @@ namespace
 			}
 			app.camera.moveForward(io.MouseWheel * speed * 0.15);
 		}
-		if (io.MouseDown[0] && !io.MouseDown[1] && !io.MouseDown[2] && app.terrain.valid())
+		if (io.MouseDown[0] && !io.MouseDown[1] && !io.MouseDown[2] && app.terrain.valid() && !app.modifierPreview)
 		{
 			easygen::Ray ray;
 			easygen::Vec3 hit;
 			if (computeRay(app, io, ray) && app.terrain.raycast(ray, hit))
 			{
-				if (!app.strokeActive)
+				if (app.sculptTool >= 5)
 				{
-					pushUndo(app);
-					app.strokeActive = true;
-				}
-				if (app.sculptTool == 4)
-				{
-					app.terrain.paintLayer(hit, app.brushRadius, app.activeLayer);
+					if (io.MouseClicked[0])
+					{
+						pushUndo(app);
+						if (app.sculptTool == 5)
+						{
+							app.terrain.swapDiagonalAt(hit);
+						}
+						else
+						{
+							app.terrain.toggleTriangleExcludedAt(hit);
+						}
+						app.modifierPreviewDirty = true;
+						app.dirty = true;
+						updateWindowTitle(app);
+					}
 				}
 				else
 				{
-					app.terrain.sculpt(
-						hit,
-						app.brushRadius,
-						app.brushStrength,
-						static_cast<easygen::SculptTool>(app.sculptTool),
-						io.DeltaTime);
+					if (!app.strokeActive)
+					{
+						pushUndo(app);
+						app.strokeActive = true;
+					}
+					if (app.sculptTool == 4)
+					{
+						app.terrain.paintLayer(hit, app.brushRadius, app.activeLayer);
+					}
+					else
+					{
+						app.terrain.sculpt(
+							hit,
+							app.brushRadius,
+							app.brushStrength,
+							static_cast<easygen::SculptTool>(app.sculptTool),
+							io.DeltaTime);
+					}
+					app.modifierPreviewDirty = true;
+					app.dirty = true;
+					updateWindowTitle(app);
 				}
-				app.dirty = true;
-				updateWindowTitle(app);
 			}
 		}
 		if (!io.MouseDown[0])
@@ -1623,6 +2438,10 @@ namespace
 				}
 				if (ImGui::BeginMenu("Import"))
 				{
+					if (ImGui::MenuItem("Existing Terrain (Map)..."))
+					{
+						importExistingTerrain(app);
+					}
 					if (ImGui::MenuItem("Heightmap (BMP)...", nullptr, false, app.terrain.valid()))
 					{
 						importHeightmap(app);
@@ -1637,7 +2456,7 @@ namespace
 				{
 					if (ImGui::MenuItem("Terrain Map...", nullptr, false, app.terrain.valid()))
 					{
-						exportTerrain(app);
+						app.openExportPopup = true;
 					}
 					if (ImGui::MenuItem("Heightmap (BMP)...", nullptr, false, app.terrain.valid()))
 					{
@@ -1666,6 +2485,11 @@ namespace
 				{
 					redo(app);
 				}
+				ImGui::Separator();
+				if (ImGui::MenuItem("Clear Excluded Triangles"))
+				{
+					clearExcludedTriangles(app);
+				}
 				ImGui::EndMenu();
 			}
 			if (ImGui::BeginMenu("View"))
@@ -1679,6 +2503,7 @@ namespace
 				ImGui::MenuItem("Reference Wireframe", nullptr, &app.referenceWireframe);
 				ImGui::MenuItem("Hide Utility Shaders", nullptr, &app.hideUtility);
 				ImGui::MenuItem("Terrain Wireframe", nullptr, &app.terrainWireframe);
+				ImGui::MenuItem("Show Excluded Triangles", nullptr, &app.showExcludedTriangles);
 				ImGui::EndMenu();
 			}
 			ImGui::EndMainMenuBar();
@@ -1717,6 +2542,76 @@ namespace
 			ImGui::EndPopup();
 		}
 
+		if (app.openExportPopup)
+		{
+			ImGui::OpenPopup("Export Terrain");
+			app.openExportPopup = false;
+		}
+		if (ImGui::BeginPopupModal("Export Terrain", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+		{
+			ImGui::Combo("Shader template", &app.exportShaderTemplate, "Standard\0Q3Map2\0WolfET\0");
+			ImGui::Checkbox("Thin mesh", &app.exportThinMesh);
+			ImGui::SameLine();
+			ImGui::Checkbox("Export all triangles", &app.exportAllTriangles);
+			ImGui::Checkbox("Add info_player_start", &app.exportAddPlayerStart);
+			ImGui::SameLine();
+			ImGui::Checkbox("Include models", &app.exportIncludeModels);
+			ImGui::Checkbox("Insert into existing map", &app.exportInsertExisting);
+			ImGui::SameLine();
+			ImGui::Checkbox("Insert into skybox", &app.exportSkybox);
+			ImGui::Checkbox("Enable breath (Q3TA)", &app.exportEnableBreath);
+			ImGui::SameLine();
+			ImGui::Checkbox("Enable dust (Q3TA)", &app.exportEnableDust);
+			ImGui::InputText("Side shader", app.exportSideShader, sizeof(app.exportSideShader));
+			ImGui::InputText("Grid size", app.exportGridsize, sizeof(app.exportGridsize));
+			ImGui::InputText("Sky shader", app.exportSkyShader, sizeof(app.exportSkyShader));
+			ImGui::Checkbox("Write alphamap + shader", &app.writeMaterialFiles);
+			ImGui::Separator();
+			if (ImGui::Button("Preview Shader"))
+			{
+				const easygen::TerrainExportOptions options = makeExportOptions(app);
+				app.shaderPreviewText = easygen::generateTerrainShader(app.terrain, app.material, options.shaderBase, options.shaderTemplate);
+				app.shaderPreviewBuffer.assign(65536, 0);
+				std::strncpy(app.shaderPreviewBuffer.data(), app.shaderPreviewText.c_str(), app.shaderPreviewBuffer.size() - 1);
+				app.openShaderPreview = true;
+				ImGui::CloseCurrentPopup();
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Export"))
+			{
+				ImGui::CloseCurrentPopup();
+				exportTerrain(app);
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Cancel"))
+			{
+				ImGui::CloseCurrentPopup();
+			}
+			ImGui::EndPopup();
+		}
+		if (app.openShaderPreview)
+		{
+			ImGui::OpenPopup("Shader Preview");
+			app.openShaderPreview = false;
+		}
+		if (ImGui::BeginPopupModal("Shader Preview", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+		{
+			ImGui::Checkbox("Use custom shader for export", &app.useCustomShader);
+			if (!app.shaderPreviewBuffer.empty())
+			{
+				ImGui::InputTextMultiline("##shader-edit", app.shaderPreviewBuffer.data(), app.shaderPreviewBuffer.size(), ImVec2(720.0f, 480.0f), ImGuiInputTextFlags_AllowTabInput);
+				if (app.useCustomShader)
+				{
+					app.customShaderText = app.shaderPreviewBuffer.data();
+				}
+			}
+			if (ImGui::Button("Close"))
+			{
+				ImGui::CloseCurrentPopup();
+			}
+			ImGui::EndPopup();
+		}
+
 		const float menuHeight = ImGui::GetFrameHeight();
 		ImGui::SetNextWindowPos(ImVec2(0.0f, menuHeight));
 		ImGui::SetNextWindowSize(ImVec2(460.0f, std::max(100.0f, io.DisplaySize.y - menuHeight)));
@@ -1746,7 +2641,7 @@ namespace
 			ImGui::SliderFloat("Opacity", &app.referenceOpacity, 0.1f, 1.0f, "%.2f");
 			if (app.referenceReport.modelEntities > 0)
 			{
-				ImGui::TextWrapped("Models are counted but not rendered yet.");
+				ImGui::Text("Reference models: %zu", app.referenceModels.size());
 			}
 		}
 		else
@@ -1769,13 +2664,16 @@ namespace
 		ImGui::InputFloat("Origin Z", &app.terrainOriginZ, 16.0f, 64.0f, "%.1f");
 		ImGui::InputInt("Cells X", &app.terrainCellsX, 1, 8);
 		ImGui::InputInt("Cells Y", &app.terrainCellsY, 1, 8);
+		ImGui::Checkbox("Lock terrain shape", &app.terrainLockShape);
+		ImGui::Combo("X align", &app.terrainAlignX, "Left\0Center\0Right\0");
+		ImGui::Combo("Y align", &app.terrainAlignY, "Bottom\0Center\0Top\0");
 		if (ImGui::Button("Apply Size"))
 		{
 			applyTerrainSize(app);
 		}
 		if (ImGui::IsItemHovered())
 		{
-			ImGui::SetTooltip("Resets heights to Origin Z");
+			ImGui::SetTooltip(app.terrainLockShape ? "Resizes and keeps the terrain shape" : "Resets heights to Origin Z");
 		}
 		ImGui::SameLine();
 		ImGui::BeginDisabled(!app.hasReference);
@@ -1789,15 +2687,213 @@ namespace
 		{
 			applyTerrainSize(app);
 		}
+		ImGui::InputFloat("Max height", &app.terrainMaxHeight, 16.0f, 64.0f, "%.1f");
+		if (ImGui::Button("Apply Max Height"))
+		{
+			applyTerrainMaxHeight(app);
+		}
+		ImGui::SameLine();
+		ImGui::Checkbox("Enlarge mirror", &app.mirrorEnlarge);
+		if (ImGui::Button("Flip X"))
+		{
+			flipTerrainX(app);
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Flip Y"))
+		{
+			flipTerrainY(app);
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Mirror X"))
+		{
+			mirrorTerrainX(app, app.mirrorEnlarge);
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Mirror Y"))
+		{
+			mirrorTerrainY(app, app.mirrorEnlarge);
+		}
+		ImGui::InputFloat("Origin step", &app.terrainOriginStep, 8.0f, 32.0f, "%.0f");
+		if (ImGui::Button("- X"))
+		{
+			translateTerrain(app, -app.terrainOriginStep, 0.0, 0.0);
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("+ X"))
+		{
+			translateTerrain(app, app.terrainOriginStep, 0.0, 0.0);
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("- Y"))
+		{
+			translateTerrain(app, 0.0, -app.terrainOriginStep, 0.0);
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("+ Y"))
+		{
+			translateTerrain(app, 0.0, app.terrainOriginStep, 0.0);
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("- Z"))
+		{
+			translateTerrain(app, 0.0, 0.0, -app.terrainOriginStep);
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("+ Z"))
+		{
+			translateTerrain(app, 0.0, 0.0, app.terrainOriginStep);
+		}
+		if (ImGui::Button("Get Origin From Reference") && app.hasReference)
+		{
+			app.terrainOriginX = static_cast<float>(referenceGroundMin(app).x);
+			app.terrainOriginY = static_cast<float>(referenceGroundMin(app).y);
+			app.terrainOriginZ = static_cast<float>(app.reference.floorHeight - 4.0);
+		}
+		ImGui::Checkbox("Show excluded triangles", &app.showExcludedTriangles);
 
 		ImGui::SeparatorText("Sculpt / Paint");
-		ImGui::Combo("Tool", &app.sculptTool, "Raise\0Lower\0Smooth\0Flatten\0Paint Layer\0");
-		ImGui::SliderFloat("Radius", &app.brushRadius, 16.0f, 1024.0f, "%.0f");
-		if (app.sculptTool != 4)
+		ImGui::Combo("Tool", &app.sculptTool, "Raise\0Lower\0Smooth\0Flatten\0Paint Layer\0Swap Diagonal\0Exclude Triangle\0");
+		if (app.sculptTool <= 4)
+		{
+			ImGui::SliderFloat("Radius", &app.brushRadius, 16.0f, 1024.0f, "%.0f");
+		}
+		if (app.sculptTool < 4)
 		{
 			ImGui::SliderFloat("Strength", &app.brushStrength, 0.1f, 8.0f, "%.1f");
 		}
 		ImGui::Checkbox("Terrain wireframe", &app.terrainWireframe);
+
+		ImGui::SeparatorText("Modifiers");
+		bool modifierChanged = false;
+		int modifierType = static_cast<int>(app.modifier.type);
+		if (ImGui::Combo("Type", &modifierType, "Hill\0Sphere\0Cone\0Noise\0Scale\0Level\0Smooth\0Terrace\0MDF Script\0"))
+		{
+			app.modifier.type = static_cast<easygen::TerrainModifierType>(modifierType);
+			modifierChanged = true;
+		}
+		if (ImGui::Button("Load MDF..."))
+		{
+			loadMdfInteractive(app);
+		}
+		if (app.modifier.type == easygen::TerrainModifierType::Mdf)
+		{
+			if (app.modifier.program)
+			{
+				ImGui::TextWrapped("%s", app.modifier.program->name.c_str());
+				if (!app.modifier.program->description.empty())
+				{
+					ImGui::TextWrapped("%s", app.modifier.program->description.c_str());
+				}
+			}
+			else
+			{
+				ImGui::TextUnformatted("No MDF script loaded.");
+			}
+		}
+		int modifierMode = static_cast<int>(app.modifier.mode);
+		if (ImGui::Combo("Mode", &modifierMode, "Add\0Compare\0Replace\0"))
+		{
+			app.modifier.mode = static_cast<easygen::TerrainModifierMode>(modifierMode);
+			modifierChanged = true;
+		}
+		modifierChanged |= ImGui::InputDouble("Modifier X", &app.modifier.x, 16.0, 128.0, "%.1f");
+		modifierChanged |= ImGui::InputDouble("Modifier Y", &app.modifier.y, 16.0, 128.0, "%.1f");
+		modifierChanged |= ImGui::InputDouble("Radius", &app.modifier.radius, 16.0, 128.0, "%.1f");
+		modifierChanged |= ImGui::InputDouble("Height", &app.modifier.height, 8.0, 64.0, "%.1f");
+		modifierChanged |= ImGui::InputDouble("Scale", &app.modifier.scale, 0.1, 0.5, "%.2f");
+		int seed = static_cast<int>(app.modifier.seed);
+		if (ImGui::InputInt("Seed", &seed))
+		{
+			app.modifier.seed = static_cast<unsigned>(std::max(0, seed));
+			modifierChanged = true;
+		}
+		if (ImGui::Button("Place at View Center"))
+		{
+			placeModifierAtView(app);
+			modifierChanged = true;
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Center"))
+		{
+			app.modifier.x = (app.terrain.minX() + app.terrain.maxX()) * 0.5;
+			app.modifier.y = (app.terrain.minY() + app.terrain.maxY()) * 0.5;
+			modifierChanged = true;
+		}
+		if (ImGui::Checkbox("Preview", &app.modifierPreview))
+		{
+			app.modifierPreviewDirty = true;
+			if (!app.modifierPreview)
+			{
+				app.previewTerrain = easygen::Terrain{};
+			}
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Apply Modifier"))
+		{
+			applyModifier(app);
+		}
+		if (modifierChanged)
+		{
+			app.modifierPreviewDirty = true;
+		}
+		if (app.modifierPreview)
+		{
+			ImGui::TextUnformatted("Preview active. Apply to commit or uncheck Preview to discard.");
+		}
+
+		ImGui::SeparatorText("Models");
+		if (ImGui::Button("Load Model..."))
+		{
+			loadModelInteractive(app);
+		}
+		if (!app.modelInstances.empty())
+		{
+			if (ImGui::BeginChild("##model-instances", ImVec2(0.0f, 110.0f), true))
+			{
+				for (int i = 0; i < static_cast<int>(app.modelInstances.size()); ++i)
+				{
+					const ModelInstance& instance = app.modelInstances[static_cast<std::size_t>(i)];
+					const std::string label = instance.assetIndex >= 0 && instance.assetIndex < static_cast<int>(app.modelAssets.size())
+						? app.modelAssets[static_cast<std::size_t>(instance.assetIndex)].name + "##" + std::to_string(i)
+						: "Missing model##" + std::to_string(i);
+					if (ImGui::Selectable(label.c_str(), app.selectedModelInstance == i))
+					{
+						app.selectedModelInstance = i;
+					}
+				}
+			}
+			ImGui::EndChild();
+		}
+		if (app.selectedModelInstance >= 0 && app.selectedModelInstance < static_cast<int>(app.modelInstances.size()))
+		{
+			ModelInstance& instance = app.modelInstances[static_cast<std::size_t>(app.selectedModelInstance)];
+			float origin[3] = { static_cast<float>(instance.origin.x), static_cast<float>(instance.origin.y), static_cast<float>(instance.origin.z) };
+			if (ImGui::InputFloat3("Origin", origin))
+			{
+				instance.origin = { origin[0], origin[1], origin[2] };
+				app.dirty = true;
+				updateWindowTitle(app);
+			}
+			if (ImGui::InputDouble("Yaw", &instance.yaw, 5.0, 45.0, "%.1f"))
+			{
+				app.dirty = true;
+				updateWindowTitle(app);
+			}
+			if (ImGui::InputDouble("Model scale", &instance.scale, 0.05, 0.5, "%.2f"))
+			{
+				app.dirty = true;
+				updateWindowTitle(app);
+			}
+			if (ImGui::Button("Place at View Center"))
+			{
+				placeModelAtView(app, app.selectedModelInstance);
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Remove Model"))
+			{
+				removeModelInstance(app);
+			}
+		}
 
 		ImGui::SeparatorText("Layers");
 		for (int i = 0; i < static_cast<int>(app.material.layers.size()); ++i)
@@ -1876,6 +2972,11 @@ namespace
 		ImGui::SameLine();
 		ImGui::Checkbox("Textured preview", &app.texturedPreview);
 		ImGui::SliderFloat("Texture scale", &app.textureScale, 32.0f, 1024.0f, "%.0f");
+		ImGui::SameLine();
+		if (ImGui::Button("Fit Texture") && !app.material.layers.empty())
+		{
+			app.textureScale = static_cast<float>(std::max(1, app.material.layers.front().width));
+		}
 		int loadedTextures = 0;
 		for (const GLuint texture : app.layerTextures)
 		{
@@ -1902,7 +3003,7 @@ namespace
 		}
 		if (ImGui::Button("Export Terrain Map..."))
 		{
-			exportTerrain(app);
+			app.openExportPopup = true;
 		}
 
 		ImGui::SeparatorText("Import report");
@@ -1980,6 +3081,8 @@ int main(int argc, char** argv)
 	app.terrain.reset(96, 96, -1024.0, -1024.0, 1024.0, 1024.0, 0.0);
 	syncTerrainFields(app);
 	app.terrainOriginZ = 0.0f;
+	app.modifier.x = 0.0;
+	app.modifier.y = 0.0;
 	reloadTextures(app);
 	app.status = "Ready. Open a reference map to begin.";
 	fitCamera(app);
@@ -2067,6 +3170,10 @@ int main(int argc, char** argv)
 	if (!textureRootArgument.empty() || !layerTexturesArgument.empty())
 	{
 		reloadTextures(app);
+		if (!textureRootArgument.empty())
+		{
+			loadReferenceModels(app);
+		}
 	}
 
 	while (!app.quit)
