@@ -4,6 +4,7 @@
 
 #include <SDL.h>
 #include <SDL_opengl.h>
+#include <SDL_syswm.h>
 #include <GL/glu.h>
 #include <windows.h>
 #include <commdlg.h>
@@ -44,6 +45,8 @@
 
 namespace
 {
+	constexpr const char* kEasyGenVersion = "2.0.0";
+
 	struct UndoState
 	{
 		easygen::Terrain         terrain;
@@ -186,9 +189,12 @@ namespace
 		TextureBrowserState               textureBrowser;
 		int                               activeTool = 0;
 		bool                              openHelp = false;
+		bool                              openAbout = false;
 		bool                              cursorTerrainValid = false;
 		easygen::Vec3                     cursorTerrainHit;
 		bool                              showGrid = true;
+		int                               theme = 0;
+		float                             uiScale = 1.0f;
 		easygen::TerrainModifier          modifier;
 		std::vector<easygen::TerrainModifier> modifierStack;
 		int                               selectedModifier = -1;
@@ -418,7 +424,7 @@ namespace
 
 	void updateWindowTitle(AppState& app)
 	{
-		std::string title = "EasyGen";
+		std::string title = std::string("EasyGen ") + kEasyGenVersion;
 		if (!app.projectPath.empty())
 		{
 			title += " - " + std::filesystem::path(app.projectPath).filename().string();
@@ -1818,19 +1824,41 @@ namespace
 		}
 	}
 
-	std::filesystem::path preferencesPath()
+	std::vector<std::filesystem::path> preferencesPaths()
 	{
+		std::vector<std::filesystem::path> paths;
 		const char* appData = std::getenv("APPDATA");
 		if (appData != nullptr && appData[0] != '\0')
 		{
-			return std::filesystem::path(appData) / "EasyGen" / "preferences.txt";
+			paths.push_back(std::filesystem::path(appData) / "EasyGen" / "preferences.txt");
 		}
-		return std::filesystem::current_path() / "easygen_preferences.txt";
+		const char* localAppData = std::getenv("LOCALAPPDATA");
+		if (localAppData != nullptr && localAppData[0] != '\0')
+		{
+			paths.push_back(std::filesystem::path(localAppData) / "EasyGen" / "preferences.txt");
+		}
+		char* basePath = SDL_GetBasePath();
+		if (basePath != nullptr)
+		{
+			paths.push_back(std::filesystem::path(basePath) / "easygen_preferences.txt");
+			SDL_free(basePath);
+		}
+		paths.push_back(std::filesystem::current_path() / "easygen_preferences.txt");
+		return paths;
 	}
 
 	void loadPreferences(AppState& app)
 	{
-		std::ifstream file(preferencesPath());
+		std::ifstream file;
+		for (const std::filesystem::path& path : preferencesPaths())
+		{
+			file.open(path);
+			if (file)
+			{
+				break;
+			}
+			file.clear();
+		}
 		if (!file)
 		{
 			return;
@@ -1859,6 +1887,8 @@ namespace
 			else if (key == "triFrame") app.terrainTriFrame = std::atoi(value.c_str()) != 0;
 			else if (key == "playerCamera") app.playerCamera = std::atoi(value.c_str()) != 0;
 			else if (key == "recent") app.recentProjects.push_back(value);
+			else if (key == "theme") app.theme = std::clamp(std::atoi(value.c_str()), 0, 3);
+			else if (key == "uiScale") app.uiScale = std::clamp(static_cast<float>(std::atof(value.c_str())), 0.75f, 2.0f);
 		}
 		if (app.recentProjects.size() > 10)
 		{
@@ -1869,10 +1899,18 @@ namespace
 
 	void savePreferences(const AppState& app)
 	{
-		const std::filesystem::path path = preferencesPath();
-		std::error_code code;
-		std::filesystem::create_directories(path.parent_path(), code);
-		std::ofstream file(path, std::ios::binary | std::ios::trunc);
+		std::ofstream file;
+		for (const std::filesystem::path& path : preferencesPaths())
+		{
+			std::error_code code;
+			std::filesystem::create_directories(path.parent_path(), code);
+			file.open(path, std::ios::binary | std::ios::trunc);
+			if (file)
+			{
+				break;
+			}
+			file.clear();
+		}
 		if (!file)
 		{
 			return;
@@ -1894,6 +1932,64 @@ namespace
 		{
 			file << "recent=" << recent << '\n';
 		}
+		file << "theme=" << app.theme << '\n';
+		file << "uiScale=" << app.uiScale << '\n';
+	}
+
+	void applyTheme(AppState& app)
+	{
+		ImGuiStyle& style = ImGui::GetStyle();
+		if (app.theme == 1)
+		{
+			ImGui::StyleColorsLight();
+		}
+		else
+		{
+			ImGui::StyleColorsDark();
+		}
+		style.WindowRounding = 6.0f;
+		style.FrameRounding = 4.0f;
+		style.GrabRounding = 4.0f;
+		style.TabRounding = 4.0f;
+		if (app.theme == 2)
+		{
+			style.Colors[ImGuiCol_WindowBg] = ImVec4(0.05f, 0.08f, 0.13f, 0.98f);
+			style.Colors[ImGuiCol_ChildBg] = ImVec4(0.06f, 0.09f, 0.15f, 0.96f);
+			style.Colors[ImGuiCol_PopupBg] = ImVec4(0.07f, 0.10f, 0.17f, 0.98f);
+			style.Colors[ImGuiCol_Header] = ImVec4(0.14f, 0.24f, 0.39f, 1.0f);
+			style.Colors[ImGuiCol_HeaderHovered] = ImVec4(0.20f, 0.34f, 0.53f, 1.0f);
+			style.Colors[ImGuiCol_HeaderActive] = ImVec4(0.24f, 0.42f, 0.66f, 1.0f);
+			style.Colors[ImGuiCol_Button] = ImVec4(0.12f, 0.21f, 0.34f, 1.0f);
+			style.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.18f, 0.31f, 0.49f, 1.0f);
+			style.Colors[ImGuiCol_ButtonActive] = ImVec4(0.24f, 0.41f, 0.64f, 1.0f);
+			style.Colors[ImGuiCol_FrameBg] = ImVec4(0.08f, 0.12f, 0.20f, 1.0f);
+			style.Colors[ImGuiCol_Tab] = ImVec4(0.10f, 0.16f, 0.27f, 1.0f);
+			style.Colors[ImGuiCol_TabHovered] = ImVec4(0.18f, 0.31f, 0.49f, 1.0f);
+			style.Colors[ImGuiCol_TabSelected] = ImVec4(0.16f, 0.27f, 0.43f, 1.0f);
+		}
+		else if (app.theme == 3)
+		{
+			style.Colors[ImGuiCol_WindowBg] = ImVec4(0.11f, 0.08f, 0.06f, 0.98f);
+			style.Colors[ImGuiCol_ChildBg] = ImVec4(0.14f, 0.10f, 0.07f, 0.96f);
+			style.Colors[ImGuiCol_PopupBg] = ImVec4(0.15f, 0.11f, 0.08f, 0.98f);
+			style.Colors[ImGuiCol_Text] = ImVec4(0.96f, 0.92f, 0.86f, 1.0f);
+			style.Colors[ImGuiCol_Header] = ImVec4(0.34f, 0.22f, 0.12f, 1.0f);
+			style.Colors[ImGuiCol_HeaderHovered] = ImVec4(0.46f, 0.30f, 0.16f, 1.0f);
+			style.Colors[ImGuiCol_HeaderActive] = ImVec4(0.58f, 0.38f, 0.20f, 1.0f);
+			style.Colors[ImGuiCol_Button] = ImVec4(0.27f, 0.18f, 0.10f, 1.0f);
+			style.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.39f, 0.26f, 0.14f, 1.0f);
+			style.Colors[ImGuiCol_ButtonActive] = ImVec4(0.50f, 0.33f, 0.17f, 1.0f);
+			style.Colors[ImGuiCol_FrameBg] = ImVec4(0.18f, 0.13f, 0.09f, 1.0f);
+			style.Colors[ImGuiCol_Tab] = ImVec4(0.20f, 0.14f, 0.09f, 1.0f);
+			style.Colors[ImGuiCol_TabHovered] = ImVec4(0.36f, 0.24f, 0.13f, 1.0f);
+			style.Colors[ImGuiCol_TabSelected] = ImVec4(0.29f, 0.20f, 0.11f, 1.0f);
+		}
+	}
+
+	void applyUiScale(AppState& app)
+	{
+		app.uiScale = std::clamp(app.uiScale, 0.75f, 2.0f);
+		ImGui::GetStyle().FontScaleMain = app.uiScale;
 	}
 
 	void posterizeHeights(AppState& app)
@@ -3424,6 +3520,11 @@ namespace
 				{
 					app.openHelp = true;
 				}
+				ImGui::Separator();
+				if (ImGui::MenuItem("About EasyGen"))
+				{
+					app.openAbout = true;
+				}
 				ImGui::EndMenu();
 			}
 			ImGui::EndMainMenuBar();
@@ -3548,7 +3649,8 @@ namespace
 			ImGui::Checkbox("Use custom shader for export", &app.useCustomShader);
 			if (!app.shaderPreviewBuffer.empty())
 			{
-				ImGui::InputTextMultiline("##shader-edit", app.shaderPreviewBuffer.data(), app.shaderPreviewBuffer.size(), ImVec2(720.0f, 480.0f), ImGuiInputTextFlags_AllowTabInput);
+				const float shaderScale = std::clamp(app.uiScale, 0.75f, 2.0f);
+				ImGui::InputTextMultiline("##shader-edit", app.shaderPreviewBuffer.data(), app.shaderPreviewBuffer.size(), ImVec2(720.0f * shaderScale, 480.0f * shaderScale), ImGuiInputTextFlags_AllowTabInput);
 				if (app.useCustomShader)
 				{
 					app.customShaderText = app.shaderPreviewBuffer.data();
@@ -3569,6 +3671,24 @@ namespace
 		if (ImGui::BeginPopupModal("Preferences", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
 		{
 			bool projectSettingsChanged = false;
+			if (ImGui::Combo("Theme", &app.theme, "Dark\0Light\0Midnight\0Warm\0"))
+			{
+				app.theme = std::clamp(app.theme, 0, 3);
+				applyTheme(app);
+				savePreferences(app);
+			}
+			if (ImGui::SliderFloat("UI scale", &app.uiScale, 0.75f, 2.0f, "%.2f"))
+			{
+				applyUiScale(app);
+				savePreferences(app);
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Reset"))
+			{
+				app.uiScale = 1.0f;
+				applyUiScale(app);
+				savePreferences(app);
+			}
 			if (ImGui::InputText("Texture root", app.textureRoot, sizeof(app.textureRoot)))
 			{
 				projectSettingsChanged = true;
@@ -3624,6 +3744,30 @@ namespace
 			ImGui::EndPopup();
 		}
 
+		if (app.openAbout)
+		{
+			ImGui::OpenPopup("About EasyGen");
+			app.openAbout = false;
+		}
+		if (ImGui::BeginPopupModal("About EasyGen", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+		{
+			ImGui::Text("EasyGen %s", kEasyGenVersion);
+			ImGui::Separator();
+			ImGui::TextUnformatted("Terrain generator and editor for Quake III engine games.");
+			ImGui::Text("Current version: %s", kEasyGenVersion);
+			ImGui::TextUnformatted("Original version: EasyGen 1.42");
+			ImGui::TextUnformatted("Original author: Francesco Bancalà");
+			ImGui::TextUnformatted("Portable rewrite using SDL2, Dear ImGui, zlib and stb_image.");
+			ImGui::TextUnformatted("Project format: .egn v5");
+			ImGui::TextUnformatted("Original source and notes are preserved under legacy/.");
+			ImGui::TextLinkOpenURL("Original website", "http://www.webalice.it/bancala/");
+			if (ImGui::Button("Close"))
+			{
+				ImGui::CloseCurrentPopup();
+			}
+			ImGui::EndPopup();
+		}
+
 		if (app.textureBrowser.openRequested)
 		{
 			ImGui::OpenPopup("Texture Browser");
@@ -3636,10 +3780,11 @@ namespace
 		}
 		if (ImGui::BeginPopupModal("Texture Browser", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
 		{
+			const float browserScale = std::clamp(app.uiScale, 0.75f, 2.0f);
 			const std::string activeLayerName = app.activeLayer >= 0 && app.activeLayer < static_cast<int>(app.material.layers.size())
 				? app.material.layers[static_cast<std::size_t>(app.activeLayer)].name
 				: "None";
-			ImGui::Button(("Drop a texture here to assign it to: " + activeLayerName + "##texture-drop").c_str(), ImVec2(-1.0f, 30.0f));
+			ImGui::Button(("Drop a texture here to assign it to: " + activeLayerName + "##texture-drop").c_str(), ImVec2(-1.0f, 30.0f * browserScale));
 			if (ImGui::BeginDragDropTarget())
 			{
 				if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("EASYGEN_TEXTURE"))
@@ -3651,7 +3796,7 @@ namespace
 			ImGui::InputText("Filter", app.textureBrowser.filter, sizeof(app.textureBrowser.filter));
 			ImGui::Text("%zu textures", app.textureBrowser.entries.size());
 			const std::string filter = lowerString(app.textureBrowser.filter);
-			if (ImGui::BeginChild("##texture-browser-list", ImVec2(560.0f, 420.0f), true))
+			if (ImGui::BeginChild("##texture-browser-list", ImVec2(560.0f * browserScale, 420.0f * browserScale), true))
 			{
 				for (int i = 0; i < static_cast<int>(app.textureBrowser.entries.size()); ++i)
 				{
@@ -3664,14 +3809,14 @@ namespace
 					const GLuint thumbnail = textureBrowserThumbnail(app, entry);
 					if (thumbnail != 0)
 					{
-						ImGui::Image(static_cast<ImTextureID>(thumbnail), ImVec2(64.0f, 64.0f), ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
+						ImGui::Image(static_cast<ImTextureID>(thumbnail), ImVec2(64.0f * browserScale, 64.0f * browserScale), ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
 					}
 					else
 					{
-						ImGui::Dummy(ImVec2(64.0f, 64.0f));
+						ImGui::Dummy(ImVec2(64.0f * browserScale, 64.0f * browserScale));
 					}
 					ImGui::SameLine();
-					if (ImGui::Selectable(entry.c_str(), false, 0, ImVec2(0.0f, 64.0f)))
+					if (ImGui::Selectable(entry.c_str(), false, 0, ImVec2(0.0f, 64.0f * browserScale)))
 					{
 						assignTextureToActiveLayer(app, entry);
 						app.textureBrowser.open = false;
@@ -3701,10 +3846,11 @@ namespace
 		}
 
 		const float menuHeight = ImGui::GetFrameHeight();
-		const float toolbarHeight = 34.0f;
-		const float statusHeight = 26.0f;
-		const float leftWidth = 84.0f;
-		const float inspectorWidth = 380.0f;
+		const float uiScale = std::clamp(app.uiScale, 0.75f, 2.0f);
+		const float toolbarHeight = 34.0f * uiScale;
+		const float statusHeight = 26.0f * uiScale;
+		const float leftWidth = 84.0f * uiScale;
+		const float inspectorWidth = 380.0f * uiScale;
 		const float contentTop = menuHeight + toolbarHeight;
 		const float contentHeight = std::max(100.0f, io.DisplaySize.y - contentTop - statusHeight);
 
@@ -3768,7 +3914,7 @@ namespace
 		const char* toolNames[] = { "Reference", "Sculpt", "Paint", "Modifiers", "Size", "Layers", "Models", "View", "Export" };
 		for (int i = 0; i < static_cast<int>(sizeof(toolNames) / sizeof(toolNames[0])); ++i)
 		{
-			if (ImGui::Selectable(toolNames[i], app.activeTool == i, 0, ImVec2(0.0f, 28.0f)))
+			if (ImGui::Selectable(toolNames[i], app.activeTool == i, 0, ImVec2(0.0f, 28.0f * uiScale)))
 			{
 				app.activeTool = i;
 				if (i == 1 && app.sculptTool == 4)
@@ -3989,7 +4135,7 @@ namespace
 		{
 			ImGui::TextUnformatted("No modifiers in the stack.");
 		}
-		else if (ImGui::BeginChild("##modifier-stack", ImVec2(0.0f, 110.0f), true))
+		else if (ImGui::BeginChild("##modifier-stack", ImVec2(0.0f, 110.0f * uiScale), true))
 		{
 			for (int i = 0; i < static_cast<int>(app.modifierStack.size()); ++i)
 			{
@@ -4149,7 +4295,7 @@ namespace
 		}
 		if (!app.modelInstances.empty())
 		{
-			if (ImGui::BeginChild("##model-instances", ImVec2(0.0f, 110.0f), true))
+			if (ImGui::BeginChild("##model-instances", ImVec2(0.0f, 110.0f * uiScale), true))
 			{
 				for (int i = 0; i < static_cast<int>(app.modelInstances.size()); ++i)
 				{
@@ -4407,7 +4553,7 @@ namespace
 			ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar |
 			ImGuiWindowFlags_NoScrollWithMouse);
 		ImGui::TextUnformatted(app.status.c_str());
-		ImGui::SameLine(std::max(0.0f, io.DisplaySize.x - 780.0f));
+		ImGui::SameLine(std::max(0.0f, io.DisplaySize.x - 780.0f * uiScale));
 		const std::string layerName = app.activeLayer >= 0 && app.activeLayer < static_cast<int>(app.material.layers.size())
 			? app.material.layers[static_cast<std::size_t>(app.activeLayer)].name
 			: "None";
@@ -4483,6 +4629,26 @@ int main(int argc, char** argv)
 		return 1;
 	}
 
+#ifdef _WIN32
+	SDL_SysWMinfo wmInfo;
+	SDL_VERSION(&wmInfo.version);
+	if (SDL_GetWindowWMInfo(window, &wmInfo) && wmInfo.subsystem == SDL_SYSWM_WINDOWS)
+	{
+		HICON icon = static_cast<HICON>(LoadImage(
+			GetModuleHandle(nullptr),
+			MAKEINTRESOURCE(101),
+			IMAGE_ICON,
+			0,
+			0,
+			LR_DEFAULTSIZE));
+		if (icon != nullptr)
+		{
+			SendMessage(wmInfo.info.win.window, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon));
+			SendMessage(wmInfo.info.win.window, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
+		}
+	}
+#endif
+
 	SDL_GLContext glContext = SDL_GL_CreateContext(window);
 	if (!glContext)
 	{
@@ -4514,7 +4680,8 @@ int main(int argc, char** argv)
 	ImGuiIO& io = ImGui::GetIO();
 	io.IniFilename = nullptr;
 	io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-	ImGui::StyleColorsDark();
+	applyTheme(app);
+	applyUiScale(app);
 	ImGui_ImplSDL2_InitForOpenGL(window, glContext);
 	ImGui_ImplOpenGL2_Init();
 

@@ -13,6 +13,11 @@ target_link_libraries(easygen PRIVATE
 	comdlg32
 )
 
+if(WIN32)
+	target_sources(easygen PRIVATE easygen.rc)
+	target_link_libraries(easygen PRIVATE user32)
+endif()
+
 if(MSVC)
 	target_compile_options(easygen PRIVATE /W4)
 else()

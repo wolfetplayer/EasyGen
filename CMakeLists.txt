@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(EasyGen VERSION 0.2.0 LANGUAGES CXX)
+project(EasyGen VERSION 2.0.0 LANGUAGES CXX DESCRIPTION "Terrain generator and editor for Quake III engine games")
+
+if(WIN32)
+	enable_language(RC)
+endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
