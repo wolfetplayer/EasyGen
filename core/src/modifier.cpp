@@ -36,6 +36,85 @@ namespace easygen
 				value = newValue;
 			}
 		}
+
+		void applyErosion(Terrain& terrain, const TerrainModifier& modifier)
+		{
+			const int cellsX = terrain.cellsX();
+			const int cellsY = terrain.cellsY();
+			const std::size_t verticesX = static_cast<std::size_t>(cellsX + 1);
+			const std::size_t verticesY = static_cast<std::size_t>(cellsY + 1);
+			std::vector<double> heights(verticesX * verticesY);
+			for (int y = 0; y <= cellsY; ++y)
+			{
+				for (int x = 0; x <= cellsX; ++x)
+				{
+					heights[static_cast<std::size_t>(y) * verticesX + static_cast<std::size_t>(x)] = terrain.heightAt(x, y);
+				}
+			}
+			const int iterations = std::clamp(modifier.iterations, 1, 512);
+			const double strength = std::clamp(modifier.height / 100.0, 0.01, 0.5);
+			for (int iteration = 0; iteration < iterations; ++iteration)
+			{
+				std::vector<double> next = heights;
+				for (int y = 0; y <= cellsY; ++y)
+				{
+					const double worldY = terrain.minY() + static_cast<double>(y) * terrain.cellHeight();
+					for (int x = 0; x <= cellsX; ++x)
+					{
+						const double worldX = terrain.minX() + static_cast<double>(x) * terrain.cellWidth();
+						if (modifier.radius > 0.0)
+						{
+							const double dx = worldX - modifier.x;
+							const double dy = worldY - modifier.y;
+							if (dx * dx + dy * dy > modifier.radius * modifier.radius)
+							{
+								continue;
+							}
+						}
+						const std::size_t index = static_cast<std::size_t>(y) * verticesX + static_cast<std::size_t>(x);
+						double lowest = heights[index];
+						std::size_t lowestIndex = index;
+						for (int dy = -1; dy <= 1; ++dy)
+						{
+							for (int dx = -1; dx <= 1; ++dx)
+							{
+								if (dx == 0 && dy == 0)
+								{
+									continue;
+								}
+								const int nx = x + dx;
+								const int ny = y + dy;
+								if (nx < 0 || nx > cellsX || ny < 0 || ny > cellsY)
+								{
+									continue;
+								}
+								const std::size_t neighbor = static_cast<std::size_t>(ny) * verticesX + static_cast<std::size_t>(nx);
+								if (heights[neighbor] < lowest)
+								{
+									lowest = heights[neighbor];
+									lowestIndex = neighbor;
+								}
+							}
+						}
+						const double drop = heights[index] - lowest;
+						if (drop > 1e-9 && lowestIndex != index)
+						{
+							const double moved = drop * strength;
+							next[index] -= moved;
+							next[lowestIndex] += moved;
+						}
+					}
+				}
+				heights.swap(next);
+			}
+			for (int y = 0; y <= cellsY; ++y)
+			{
+				for (int x = 0; x <= cellsX; ++x)
+				{
+					terrain.setHeight(x, y, heights[static_cast<std::size_t>(y) * verticesX + static_cast<std::size_t>(x)]);
+				}
+			}
+		}
 	}
 
 	bool applyTerrainModifier(Terrain& terrain, const TerrainModifier& modifier, std::string& error)
@@ -58,6 +137,11 @@ namespace easygen
 		{
 			error = "modifier radius must be positive";
 			return false;
+		}
+		if (modifier.type == TerrainModifierType::Erosion)
+		{
+			applyErosion(terrain, modifier);
+			return true;
 		}
 
 		const int cellsX = terrain.cellsX();
@@ -131,6 +215,8 @@ namespace easygen
 					{
 						newValue = std::round(current / modifier.height) * modifier.height;
 					}
+					break;
+				case TerrainModifierType::Erosion:
 					break;
 				case TerrainModifierType::Mdf:
 					break;

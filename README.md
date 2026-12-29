@@ -56,18 +56,19 @@ The editor loads the map's brush and patch geometry, tessellates it for renderin
 - terrain raise, lower, smooth and flatten sculpting
 - terrain flip/mirror/enlarge, locked and aligned resize, max-height and origin tools
 - triangle diagonal swap, per-triangle exclusion and excluded-triangle overlay
-- procedural modifiers (hill, sphere, cone, noise, scale, level, smooth, terrace) with placement, Add/Compare/Replace modes and live preview
+- non-destructive modifier stack (hill, sphere, cone, noise, scale, level, smooth, terrace, erosion) with placement, Add/Compare/Replace modes and live preview
 - legacy `.mdf` modifier script loading with the documented opcodes and setup flags
-- per-vertex layer painting with up to 256 layers, height posterization, an editable palette and a texture browser
+- per-vertex layer painting with up to 256 layers, height posterization, an editable palette and a thumbnail texture browser with search, `.pk3` entries, drag-and-drop and missing-texture validation
 - texture lookup from loose files or `.pk3` archives, with blended textured terrain preview
 - MD3 model loading, placement, transform editing, rendering and `misc_model` export; reference map models are loaded automatically when found
-- `.egn` project save/open with undo/redo, unsaved-change prompts and 30-second autosave recovery
+- `.egn` project save/open with undo/redo, unsaved-change prompts, 30-second autosave recovery and a recent-project list
 - legacy EasyGen 1.4 `.egn` project import for terrain, alphamap and material layers
-- BMP heightmap import/export and standalone PCX alphamap import/export
+- BMP heightmap import/export with target grid mapping, vertical scale, clipping and smoothing, plus standalone PCX alphamap import/export
 - existing terrain import from `.map` `func_group` terrain, including alphamap and shader texture lookup
 - tabbed Map/Material/Shader export dialog with standard/q3map2/WolfET shader templates, editable shader preview, thin mesh, all-triangles, player start, Q3TA flags, gridsize, skybox and insert-into-existing options
 - PCX alphamap, generated metashader and vertex-remap keys
 - texture/flat/alphamap/wireframe views, quad/tri frames, culling, smooth shading, axes, steep-triangle overlay, player camera and a preferences dialog
+- brush falloff preview, raise/lower invert, flatten-height picker, X/Y symmetry, height mask and numeric brush readout
 - optional `sv_barn.map` integration tests
 
 For a map with textures in pk3 archives, point the editor at them:

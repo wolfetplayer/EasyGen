@@ -14,8 +14,9 @@ namespace easygen
 	namespace
 	{
 		constexpr char kAppName[8] = { 'E', 'A', 'S', 'Y', 'G', 'E', 'N', '\0' };
-		constexpr float kVersion = 4.0f;
-		constexpr float kVersion3 = 3.0f;
+	constexpr float kVersion = 5.0f;
+	constexpr float kVersion4 = 4.0f;
+	constexpr float kVersion3 = 3.0f;
 		constexpr float kVersion2 = 2.0f;
 		constexpr char kMagic[4] = { 'E', 'G', 'P', '2' };
 		constexpr std::size_t kMaxString = 4096;
@@ -498,6 +499,22 @@ namespace easygen
 			writePod(out, model.yaw);
 			writePod(out, model.scale);
 		}
+		const std::uint32_t modifierCount = static_cast<std::uint32_t>(project.modifiers.size());
+		writePod(out, modifierCount);
+		for (const Project::Modifier& modifier : project.modifiers)
+		{
+			writePod(out, modifier.type);
+			writePod(out, modifier.mode);
+			writePod(out, modifier.x);
+			writePod(out, modifier.y);
+			writePod(out, modifier.radius);
+			writePod(out, modifier.height);
+			writePod(out, modifier.scale);
+			writePod(out, modifier.seed);
+			writePod(out, modifier.iterations);
+			const std::uint8_t enabled = modifier.enabled ? 1u : 0u;
+			writePod(out, enabled);
+		}
 		if (!out)
 		{
 			error = "failed while writing project: " + path;
@@ -539,7 +556,8 @@ namespace easygen
 			project = std::move(legacy);
 			return true;
 		}
-		if (std::fabs(version - kVersion) > 0.001f && std::fabs(version - kVersion3) > 0.001f && std::fabs(version - kVersion2) > 0.001f)
+		if (std::fabs(version - kVersion) > 0.001f && std::fabs(version - kVersion4) > 0.001f &&
+		    std::fabs(version - kVersion3) > 0.001f && std::fabs(version - kVersion2) > 0.001f)
 		{
 			error = "legacy EasyGen project version " + std::to_string(version) + " is not supported";
 			return false;
@@ -684,6 +702,36 @@ namespace easygen
 				}
 			}
 		}
+		std::vector<Project::Modifier> modifiers;
+		if (version >= 4.5f)
+		{
+			std::uint32_t modifierCount = 0;
+			if (!readPod(in, modifierCount) || modifierCount > 1024)
+			{
+				error = "invalid project modifier list: " + path;
+				return false;
+			}
+			modifiers.resize(modifierCount);
+			for (Project::Modifier& modifier : modifiers)
+			{
+				std::uint8_t enabled = 0;
+				if (!readPod(in, modifier.type) || !readPod(in, modifier.mode) ||
+				    !readPod(in, modifier.x) || !readPod(in, modifier.y) ||
+				    !readPod(in, modifier.radius) || !readPod(in, modifier.height) ||
+				    !readPod(in, modifier.scale) || !readPod(in, modifier.seed) ||
+				    !readPod(in, modifier.iterations) || !readPod(in, enabled) ||
+				    modifier.type < 0 || modifier.type > 9 || modifier.mode < 0 || modifier.mode > 2 ||
+				    !finite(modifier.x) || !finite(modifier.y) || !finite(modifier.radius) ||
+				    !finite(modifier.height) || !finite(modifier.scale) ||
+				    modifier.radius <= 0.0 || modifier.height < 0.0 || modifier.scale <= 0.0 ||
+				    modifier.iterations < 1 || modifier.iterations > 512 || enabled > 1)
+				{
+					error = "invalid project modifier: " + path;
+					return false;
+				}
+				modifier.enabled = enabled != 0;
+			}
+		}
 
 		Terrain terrain;
 		terrain.reset(cellsX, cellsY, minX, minY, maxX, maxY, 0.0);
@@ -724,6 +772,7 @@ namespace easygen
 		project.material = material;
 		project.settings = settings;
 		project.models = std::move(models);
+		project.modifiers = std::move(modifiers);
 		return true;
 	}
 }

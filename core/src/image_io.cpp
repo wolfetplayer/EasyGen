@@ -279,6 +279,21 @@ namespace easygen
 			error = "heightmap range must have maxHeight greater than minHeight";
 			return false;
 		}
+		if (!std::isfinite(options.verticalScale) || options.verticalScale <= 0.0)
+		{
+			error = "heightmap vertical scale must be positive";
+			return false;
+		}
+		if (!std::isfinite(options.clipMin) || !std::isfinite(options.clipMax) || options.clipMin < 0.0 || options.clipMax > 1.0 || options.clipMax <= options.clipMin)
+		{
+			error = "heightmap clip range must be within 0..1";
+			return false;
+		}
+		if (options.smoothingPasses < 0)
+		{
+			error = "heightmap smoothing passes cannot be negative";
+			return false;
+		}
 
 		int width = 0;
 		int height = 0;
@@ -288,7 +303,18 @@ namespace easygen
 			return false;
 		}
 
-		if (options.resizeToImage)
+		if (options.targetCellsX > 0 && options.targetCellsY > 0)
+		{
+			terrain.reset(
+				std::clamp(options.targetCellsX, 1, kMaxHeightmapCells),
+				std::clamp(options.targetCellsY, 1, kMaxHeightmapCells),
+				terrain.minX(),
+				terrain.minY(),
+				terrain.maxX(),
+				terrain.maxY(),
+				0.0);
+		}
+		else if (options.resizeToImage)
 		{
 			const int cellsX = std::clamp(width - 1, 1, kMaxHeightmapCells);
 			const int cellsY = std::clamp(height - 1, 1, kMaxHeightmapCells);
@@ -302,7 +328,7 @@ namespace easygen
 
 		const int cellsX = terrain.cellsX();
 		const int cellsY = terrain.cellsY();
-		const double range = options.maxHeight - options.minHeight;
+		const double range = (options.maxHeight - options.minHeight) * options.verticalScale;
 		auto sample = [&](double x, double y) {
 			const int x0 = std::clamp(static_cast<int>(std::floor(x)), 0, width - 1);
 			const int x1 = std::min(width - 1, x0 + 1);
@@ -325,7 +351,40 @@ namespace easygen
 				const double imageX = static_cast<double>(x) / static_cast<double>(cellsX) * static_cast<double>(width - 1);
 				const double imageY = (1.0 - static_cast<double>(y) / static_cast<double>(cellsY)) * static_cast<double>(height - 1);
 				const double value = sample(imageX, imageY);
-				terrain.setHeight(x, y, options.minHeight + value / 255.0 * range);
+				const double normalized = std::clamp(value / 255.0, options.clipMin, options.clipMax);
+				terrain.setHeight(x, y, options.minHeight + normalized * range);
+			}
+		}
+		for (int pass = 0; pass < options.smoothingPasses; ++pass)
+		{
+			const int verticesX = terrain.verticesX();
+			const int verticesY = terrain.verticesY();
+			std::vector<double> previous(static_cast<std::size_t>(verticesX) * static_cast<std::size_t>(verticesY));
+			for (int y = 0; y < verticesY; ++y)
+			{
+				for (int x = 0; x < verticesX; ++x)
+				{
+					previous[static_cast<std::size_t>(y) * static_cast<std::size_t>(verticesX) + static_cast<std::size_t>(x)] = terrain.heightAt(x, y);
+				}
+			}
+			for (int y = 0; y < verticesY; ++y)
+			{
+				for (int x = 0; x < verticesX; ++x)
+				{
+					double sum = 0.0;
+					int count = 0;
+					for (int dy = -1; dy <= 1; ++dy)
+					{
+						for (int dx = -1; dx <= 1; ++dx)
+						{
+							const int nx = std::clamp(x + dx, 0, verticesX - 1);
+							const int ny = std::clamp(y + dy, 0, verticesY - 1);
+							sum += previous[static_cast<std::size_t>(ny) * static_cast<std::size_t>(verticesX) + static_cast<std::size_t>(nx)];
+							++count;
+						}
+					}
+					terrain.setHeight(x, y, sum / count);
+				}
 			}
 		}
 		return true;

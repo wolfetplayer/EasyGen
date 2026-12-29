@@ -176,6 +176,10 @@ namespace
 		sculpted.reset(8, 8, 0.0, 0.0, 512.0, 512.0, 0.0);
 		sculpted.sculpt(easygen::Vec3{ 256.0, 256.0, 0.0 }, 160.0, 2.0, easygen::SculptTool::Raise, 0.1);
 		check(sculpted.maxHeight() > 0.0, "terrain raise", __LINE__);
+		easygen::Terrain flattened;
+		flattened.reset(8, 8, 0.0, 0.0, 512.0, 512.0, 0.0);
+		flattened.sculpt(easygen::Vec3{ 256.0, 256.0, 0.0 }, 160.0, 20.0, easygen::SculptTool::Flatten, 0.1, 5.0, true, 2.0);
+		check(std::fabs(flattened.heightAt(4, 4) - 5.0) < 1e-6, "terrain flatten height", __LINE__);
 
 		easygen::TerrainMaterial material = easygen::defaultTerrainMaterial();
 		material.layers.resize(2);
@@ -302,6 +306,8 @@ namespace
 			}
 		}
 		check(hasRed, "texture red pixel", __LINE__);
+		const std::vector<std::string> listed = library.listTextures();
+		check(listed.size() == 1 && listed[0] == "textures/test/tex", "texture list", __LINE__);
 		std::filesystem::remove_all(root);
 	}
 
@@ -342,6 +348,20 @@ namespace
 		options.resizeToImage = true;
 		check(easygen::importHeightmapBmp(resized, path.string(), options, error), "heightmap resize import", __LINE__);
 		check(resized.cellsX() == 3 && resized.cellsY() == 2, "heightmap resize dimensions", __LINE__);
+		easygen::Terrain mapped;
+		mapped.reset(1, 1, 0.0, 0.0, 128.0, 128.0, 0.0);
+		easygen::HeightmapImportOptions mappedOptions;
+		mappedOptions.minHeight = -10.0;
+		mappedOptions.maxHeight = 10.0;
+		mappedOptions.targetCellsX = 4;
+		mappedOptions.targetCellsY = 3;
+		mappedOptions.verticalScale = 2.0;
+		mappedOptions.clipMin = 0.2;
+		mappedOptions.clipMax = 0.8;
+		mappedOptions.smoothingPasses = 2;
+		check(easygen::importHeightmapBmp(mapped, path.string(), mappedOptions, error), "heightmap mapped import", __LINE__);
+		check(mapped.cellsX() == 4 && mapped.cellsY() == 3, "heightmap mapped dimensions", __LINE__);
+		check(mapped.maxHeight() <= 30.0 + 1e-6 && mapped.minHeight() >= -10.0 - 1e-6, "heightmap mapped range", __LINE__);
 		std::filesystem::remove(path);
 	}
 
@@ -406,6 +426,11 @@ namespace
 		project.settings.brushRadius = 321.0f;
 		project.settings.cameraYaw = 1.25;
 		project.models.push_back({ "models/test.md3", { 1.0, 2.0, 3.0 }, 45.0, 2.0 });
+		project.modifiers.push_back({
+			static_cast<int>(easygen::TerrainModifierType::Hill),
+			static_cast<int>(easygen::TerrainModifierMode::Add),
+			10.0, 20.0, 300.0, 80.0, 1.5, 7u, 32, true
+		});
 
 		const std::filesystem::path path = std::filesystem::temp_directory_path() / "easygen-project-test.egn";
 		std::string error;
@@ -424,6 +449,10 @@ namespace
 		check(loaded.terrain.triangleExcluded(1, 1, 1), "project excluded triangle", __LINE__);
 		check(loaded.models.size() == 1 && loaded.models[0].path == "models/test.md3", "project model path", __LINE__);
 		check(std::fabs(loaded.models[0].origin.z - 3.0) < 1e-6, "project model origin", __LINE__);
+		check(loaded.modifiers.size() == 1, "project modifier count", __LINE__);
+		check(loaded.modifiers[0].type == static_cast<int>(easygen::TerrainModifierType::Hill), "project modifier type", __LINE__);
+		check(std::fabs(loaded.modifiers[0].radius - 300.0) < 1e-6, "project modifier radius", __LINE__);
+		check(loaded.modifiers[0].iterations == 32 && loaded.modifiers[0].enabled, "project modifier options", __LINE__);
 		std::filesystem::remove(path);
 	}
 
@@ -535,6 +564,16 @@ namespace
 		const double before = terrain.heightAt(4, 4);
 		check(easygen::applyTerrainModifier(terrain, modifier, error), "modifier noise", __LINE__);
 		check(std::fabs(terrain.heightAt(4, 4) - before) > 1e-6, "modifier noise changes height", __LINE__);
+
+		easygen::Terrain eroded;
+		eroded.reset(8, 8, 0.0, 0.0, 512.0, 512.0, 0.0);
+		eroded.setHeight(4, 4, 200.0);
+		modifier.type = easygen::TerrainModifierType::Erosion;
+		modifier.radius = 512.0;
+		modifier.height = 80.0;
+		modifier.iterations = 32;
+		check(easygen::applyTerrainModifier(eroded, modifier, error), "modifier erosion", __LINE__);
+		check(eroded.maxHeight() < 200.0, "modifier erosion lowers peak", __LINE__);
 	}
 
 	void testMdf()

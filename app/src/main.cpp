@@ -57,6 +57,12 @@ namespace
 		std::string path;
 		float       minHeight = 0.0f;
 		float       maxHeight = 1024.0f;
+		float       verticalScale = 1.0f;
+		float       clipMin = 0.0f;
+		float       clipMax = 1.0f;
+		int         smoothingPasses = 0;
+		int         targetCellsX = 0;
+		int         targetCellsY = 0;
 		bool        resize = false;
 	};
 
@@ -90,6 +96,7 @@ namespace
 		bool                     scanRequested = false;
 		char                     filter[128]{};
 		std::vector<std::string> entries;
+		std::unordered_map<std::string, GLuint> thumbnails;
 	};
 
 	struct AppState
@@ -110,6 +117,14 @@ namespace
 		int                               sculptTool = 0;
 		float                             brushRadius = 128.0f;
 		float                             brushStrength = 2.0f;
+		float                             brushFalloff = 2.0f;
+		bool                              brushInvert = false;
+		bool                              flattenUseCursorHeight = true;
+		float                             flattenHeight = 0.0f;
+		int                               brushSymmetry = 0;
+		bool                              brushMaskHeight = false;
+		float                             brushMaskMin = 0.0f;
+		float                             brushMaskMax = 1024.0f;
 		float                             flySpeed = 900.0f;
 		easygen::TerrainMaterial          material = easygen::defaultTerrainMaterial();
 		int                               activeLayer = 0;
@@ -175,6 +190,8 @@ namespace
 		easygen::Vec3                     cursorTerrainHit;
 		bool                              showGrid = true;
 		easygen::TerrainModifier          modifier;
+		std::vector<easygen::TerrainModifier> modifierStack;
+		int                               selectedModifier = -1;
 		bool                              modifierPreview = false;
 		bool                              modifierPreviewDirty = false;
 		easygen::Terrain                  previewTerrain;
@@ -201,6 +218,7 @@ namespace
 		std::vector<char>                 shaderPreviewBuffer;
 		bool                              useCustomShader = false;
 		std::string                       customShaderText;
+		std::vector<std::string>          recentProjects;
 		double                            modelview[16]{};
 		double                            projection[16]{};
 		int                               viewport[4]{};
@@ -209,6 +227,9 @@ namespace
 
 	int  addModelAsset(AppState& app, const std::string& path, std::string& error);
 	void loadReferenceModels(AppState& app);
+	bool openProjectAtPath(AppState& app, const std::string& path);
+	void clearTextureBrowserThumbnails(AppState& app);
+	void syncModifierToStack(AppState& app);
 
 	std::size_t countLines(const std::string& text)
 	{
@@ -342,6 +363,7 @@ namespace
 	{
 		clearLayerTextures(app);
 		clearModelTextures(app);
+		clearTextureBrowserThumbnails(app);
 		app.textureLibrary.clear();
 		if (app.textureRoot[0] != '\0')
 		{
@@ -379,7 +401,19 @@ namespace
 			++loaded;
 		}
 		syncLayerBuffers(app);
+		std::size_t missing = 0;
+		for (std::size_t i = 0; i < app.material.layers.size(); ++i)
+		{
+			if (!app.material.layers[i].texture.empty() && (i >= app.layerTextures.size() || app.layerTextures[i] == 0))
+			{
+				++missing;
+			}
+		}
 		app.status = "Loaded " + std::to_string(loaded) + " of " + std::to_string(app.material.layers.size()) + " layer textures";
+		if (missing > 0)
+		{
+			app.status += " (" + std::to_string(missing) + " missing)";
+		}
 	}
 
 	void updateWindowTitle(AppState& app)
@@ -863,7 +897,42 @@ namespace
 				instance.scale
 			});
 		}
+		for (const easygen::TerrainModifier& modifier : app.modifierStack)
+		{
+			if (modifier.type == easygen::TerrainModifierType::Mdf)
+			{
+				continue;
+			}
+			project.modifiers.push_back({
+				static_cast<int>(modifier.type),
+				static_cast<int>(modifier.mode),
+				modifier.x,
+				modifier.y,
+				modifier.radius,
+				modifier.height,
+				modifier.scale,
+				modifier.seed,
+				modifier.iterations,
+				modifier.enabled
+			});
+		}
 		return project;
+	}
+
+	void addRecentProject(AppState& app, const std::string& path)
+	{
+		if (path.empty())
+		{
+			return;
+		}
+		std::error_code code;
+		const std::string normalized = std::filesystem::absolute(path, code).lexically_normal().string();
+		app.recentProjects.erase(std::remove(app.recentProjects.begin(), app.recentProjects.end(), normalized), app.recentProjects.end());
+		app.recentProjects.insert(app.recentProjects.begin(), normalized);
+		if (app.recentProjects.size() > 10)
+		{
+			app.recentProjects.resize(10);
+		}
 	}
 
 	void applyProject(AppState& app, const easygen::Project& project, const std::string& path, bool recovered)
@@ -900,8 +969,34 @@ namespace
 		app.camera.pitch = settings.cameraPitch;
 		app.camera.fovY = settings.cameraFov;
 		app.strokeActive = false;
+		app.modifierStack.clear();
+		for (const easygen::Project::Modifier& stored : project.modifiers)
+		{
+			if (stored.type < 0 || stored.type > 8)
+			{
+				continue;
+			}
+			easygen::TerrainModifier modifier;
+			modifier.type = static_cast<easygen::TerrainModifierType>(stored.type);
+			modifier.mode = static_cast<easygen::TerrainModifierMode>(stored.mode);
+			modifier.x = stored.x;
+			modifier.y = stored.y;
+			modifier.radius = stored.radius;
+			modifier.height = stored.height;
+			modifier.scale = stored.scale;
+			modifier.seed = stored.seed;
+			modifier.iterations = stored.iterations;
+			modifier.enabled = stored.enabled;
+			app.modifierStack.push_back(modifier);
+		}
+		app.selectedModifier = app.modifierStack.empty() ? -1 : 0;
+		if (app.selectedModifier >= 0)
+		{
+			app.modifier = app.modifierStack.front();
+		}
 		app.modifierPreview = false;
 		app.previewTerrain = easygen::Terrain{};
+		app.modifierPreviewDirty = true;
 		app.useCustomShader = false;
 		app.customShaderText.clear();
 		app.modelAssets.clear();
@@ -942,6 +1037,10 @@ namespace
 		app.projectPath = recovered ? std::string() : path;
 		app.dirty = recovered;
 		app.autosaveTimer = 0.0;
+		if (!recovered)
+		{
+			addRecentProject(app, path);
+		}
 		updateWindowTitle(app);
 	}
 
@@ -984,6 +1083,7 @@ namespace
 			return false;
 		}
 		app.projectPath = path;
+		addRecentProject(app, path);
 		app.dirty = false;
 		app.autosaveTimer = 0.0;
 		clearAutosave();
@@ -1081,6 +1181,14 @@ namespace
 		app.sculptTool = 0;
 		app.brushRadius = 128.0f;
 		app.brushStrength = 2.0f;
+		app.brushFalloff = 2.0f;
+		app.brushInvert = false;
+		app.flattenUseCursorHeight = true;
+		app.flattenHeight = 0.0f;
+		app.brushSymmetry = 0;
+		app.brushMaskHeight = false;
+		app.brushMaskMin = 0.0f;
+		app.brushMaskMax = 1024.0f;
 		app.flySpeed = 900.0f;
 		app.textureScale = 256.0f;
 		app.texturedPreview = true;
@@ -1107,6 +1215,8 @@ namespace
 		app.modifierPreviewDirty = false;
 		app.previewTerrain = easygen::Terrain{};
 		app.modifier = easygen::TerrainModifier{};
+		app.modifierStack.clear();
+		app.selectedModifier = -1;
 		app.modelAssets.clear();
 		app.modelInstances.clear();
 		app.referenceModels.clear();
@@ -1138,10 +1248,6 @@ namespace
 
 	void openProject(AppState& app)
 	{
-		if (!confirmSaveChanges(app))
-		{
-			return;
-		}
 		const std::string path = openFileDialog(
 			"Open EasyGen project",
 			"EasyGen project (*.egn)\0*.egn\0All files (*.*)\0*.*\0",
@@ -1150,13 +1256,23 @@ namespace
 		{
 			return;
 		}
+		openProjectAtPath(app, path);
+	}
+
+	bool openProjectAtPath(AppState& app, const std::string& path)
+	{
+		if (!confirmSaveChanges(app))
+		{
+			return false;
+		}
 		std::string error;
 		if (!openProjectFile(app, path, false, error))
 		{
 			showError(app, error);
 			app.status = "Failed to open project: " + error;
-			return;
+			return false;
 		}
+		return true;
 	}
 
 	void maybeAutosave(AppState& app, double deltaSeconds)
@@ -1225,6 +1341,12 @@ namespace
 		app.heightmapImport.path = path;
 		app.heightmapImport.minHeight = app.heightmapMin;
 		app.heightmapImport.maxHeight = app.heightmapMax;
+		app.heightmapImport.verticalScale = 1.0f;
+		app.heightmapImport.clipMin = 0.0f;
+		app.heightmapImport.clipMax = 1.0f;
+		app.heightmapImport.smoothingPasses = 0;
+		app.heightmapImport.targetCellsX = 0;
+		app.heightmapImport.targetCellsY = 0;
 		app.heightmapImport.resize = false;
 		app.openHeightmapImportPopup = true;
 	}
@@ -1234,6 +1356,12 @@ namespace
 		easygen::HeightmapImportOptions options;
 		options.minHeight = state.minHeight;
 		options.maxHeight = state.maxHeight;
+		options.verticalScale = state.verticalScale;
+		options.clipMin = state.clipMin;
+		options.clipMax = state.clipMax;
+		options.smoothingPasses = state.smoothingPasses;
+		options.targetCellsX = state.targetCellsX;
+		options.targetCellsY = state.targetCellsY;
 		options.resizeToImage = state.resize;
 		easygen::Terrain terrain = app.terrain;
 		if (!easygen::importHeightmapBmp(terrain, state.path, options, error))
@@ -1730,6 +1858,11 @@ namespace
 			else if (key == "quadFrame") app.terrainQuadFrame = std::atoi(value.c_str()) != 0;
 			else if (key == "triFrame") app.terrainTriFrame = std::atoi(value.c_str()) != 0;
 			else if (key == "playerCamera") app.playerCamera = std::atoi(value.c_str()) != 0;
+			else if (key == "recent") app.recentProjects.push_back(value);
+		}
+		if (app.recentProjects.size() > 10)
+		{
+			app.recentProjects.resize(10);
 		}
 		applyTerrainViewMode(app);
 	}
@@ -1757,6 +1890,10 @@ namespace
 		file << "quadFrame=" << (app.terrainQuadFrame ? 1 : 0) << '\n';
 		file << "triFrame=" << (app.terrainTriFrame ? 1 : 0) << '\n';
 		file << "playerCamera=" << (app.playerCamera ? 1 : 0) << '\n';
+		for (const std::string& recent : app.recentProjects)
+		{
+			file << "recent=" << recent << '\n';
+		}
 	}
 
 	void posterizeHeights(AppState& app)
@@ -1883,6 +2020,7 @@ namespace
 		{
 			app.modifier.radius = 512.0;
 		}
+		syncModifierToStack(app);
 		app.modifierPreviewDirty = true;
 		app.status = "Loaded MDF: " + app.modifier.program->name;
 	}
@@ -1899,46 +2037,65 @@ namespace
 		return value;
 	}
 
+	void clearTextureBrowserThumbnails(AppState& app)
+	{
+		for (auto& thumbnail : app.textureBrowser.thumbnails)
+		{
+			if (thumbnail.second != 0)
+			{
+				glDeleteTextures(1, &thumbnail.second);
+			}
+		}
+		app.textureBrowser.thumbnails.clear();
+	}
+
+	GLuint textureBrowserThumbnail(AppState& app, const std::string& name)
+	{
+		const auto cached = app.textureBrowser.thumbnails.find(name);
+		if (cached != app.textureBrowser.thumbnails.end())
+		{
+			return cached->second;
+		}
+		if (app.textureBrowser.thumbnails.size() >= 512)
+		{
+			return 0;
+		}
+		const auto image = app.textureLibrary.load(name);
+		if (!image)
+		{
+			app.textureBrowser.thumbnails.emplace(name, 0);
+			return 0;
+		}
+		GLuint texture = 0;
+		glGenTextures(1, &texture);
+		glBindTexture(GL_TEXTURE_2D, texture);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, image->width, image->height, 0, GL_RGBA, GL_UNSIGNED_BYTE, image->rgba.data());
+		app.textureBrowser.thumbnails.emplace(name, texture);
+		return texture;
+	}
+
+	void assignTextureToActiveLayer(AppState& app, const std::string& texture)
+	{
+		if (app.activeLayer < 0 || app.activeLayer >= static_cast<int>(app.material.layers.size()))
+		{
+			return;
+		}
+		app.material.layers[static_cast<std::size_t>(app.activeLayer)].texture = texture;
+		syncLayerBuffers(app);
+		reloadTextures(app);
+		app.dirty = true;
+		updateWindowTitle(app);
+		app.status = "Selected texture: " + texture;
+	}
+
 	void scanTextures(AppState& app)
 	{
-		app.textureBrowser.entries.clear();
-		if (app.textureRoot[0] == '\0')
-		{
-			return;
-		}
-		const std::filesystem::path root(app.textureRoot);
-		std::error_code code;
-		if (!std::filesystem::is_directory(root, code))
-		{
-			return;
-		}
-		for (auto it = std::filesystem::recursive_directory_iterator(root, std::filesystem::directory_options::skip_permission_denied, code);
-		     !code && it != std::filesystem::recursive_directory_iterator();
-		     it.increment(code))
-		{
-			std::error_code fileCode;
-			if (!it->is_regular_file(fileCode))
-			{
-				continue;
-			}
-			const std::string extension = lowerString(it->path().extension().string());
-			if (extension != ".tga" && extension != ".jpg" && extension != ".jpeg" && extension != ".png" && extension != ".pcx" && extension != ".bmp")
-			{
-				continue;
-			}
-			std::error_code relativeCode;
-			const std::filesystem::path relative = std::filesystem::relative(it->path(), root, relativeCode);
-			if (relativeCode || relative.empty())
-			{
-				continue;
-			}
-			app.textureBrowser.entries.push_back(relative.generic_string());
-			if (app.textureBrowser.entries.size() >= 10000)
-			{
-				break;
-			}
-		}
-		std::sort(app.textureBrowser.entries.begin(), app.textureBrowser.entries.end());
+		clearTextureBrowserThumbnails(app);
+		app.textureBrowser.entries = app.textureLibrary.listTextures();
 	}
 
 	void openTextureBrowser(AppState& app)
@@ -1987,26 +2144,46 @@ namespace
 		}
 		app.previewTerrain = app.terrain;
 		std::string error;
-		if (!easygen::applyTerrainModifier(app.previewTerrain, app.modifier, error))
+		for (const easygen::TerrainModifier& modifier : app.modifierStack)
 		{
-			app.modifierPreview = false;
-			app.previewTerrain = easygen::Terrain{};
-			app.status = "Modifier preview failed: " + error;
+			if (!modifier.enabled)
+			{
+				continue;
+			}
+			if (!easygen::applyTerrainModifier(app.previewTerrain, modifier, error))
+			{
+				app.modifierPreview = false;
+				app.previewTerrain = easygen::Terrain{};
+				app.status = "Modifier preview failed: " + error;
+				break;
+			}
 		}
 		app.modifierPreviewDirty = false;
 	}
 
 	void applyModifier(AppState& app)
 	{
+		if (app.modifierStack.empty())
+		{
+			app.status = "Modifier stack is empty";
+			return;
+		}
 		easygen::Terrain result = app.terrain;
 		if (!(app.modifierPreview && app.previewTerrain.valid() && !app.modifierPreviewDirty))
 		{
 			std::string error;
-			if (!easygen::applyTerrainModifier(result, app.modifier, error))
+			for (const easygen::TerrainModifier& modifier : app.modifierStack)
 			{
-				showError(app, error);
-				app.status = "Failed to apply modifier: " + error;
-				return;
+				if (!modifier.enabled)
+				{
+					continue;
+				}
+				if (!easygen::applyTerrainModifier(result, modifier, error))
+				{
+					showError(app, error);
+					app.status = "Failed to apply modifier stack: " + error;
+					return;
+				}
 			}
 		}
 		else
@@ -2015,12 +2192,79 @@ namespace
 		}
 		pushUndo(app);
 		app.terrain = std::move(result);
+		app.modifierStack.clear();
+		app.selectedModifier = -1;
 		app.modifierPreview = false;
 		app.previewTerrain = easygen::Terrain{};
 		syncTerrainFields(app);
 		app.dirty = true;
 		updateWindowTitle(app);
-		app.status = "Applied modifier";
+		app.status = "Applied modifier stack";
+	}
+
+	void syncModifierToStack(AppState& app)
+	{
+		if (app.selectedModifier >= 0 && app.selectedModifier < static_cast<int>(app.modifierStack.size()))
+		{
+			app.modifierStack[static_cast<std::size_t>(app.selectedModifier)] = app.modifier;
+		}
+	}
+
+	void addModifierToStack(AppState& app)
+	{
+		app.modifierStack.push_back(app.modifier);
+		app.selectedModifier = static_cast<int>(app.modifierStack.size()) - 1;
+		app.modifierPreview = true;
+		app.modifierPreviewDirty = true;
+	}
+
+	void removeSelectedModifier(AppState& app)
+	{
+		if (app.selectedModifier < 0 || app.selectedModifier >= static_cast<int>(app.modifierStack.size()))
+		{
+			return;
+		}
+		app.modifierStack.erase(app.modifierStack.begin() + app.selectedModifier);
+		app.selectedModifier = std::min(app.selectedModifier, static_cast<int>(app.modifierStack.size()) - 1);
+		if (app.selectedModifier >= 0)
+		{
+			app.modifier = app.modifierStack[static_cast<std::size_t>(app.selectedModifier)];
+		}
+		app.modifierPreviewDirty = true;
+	}
+
+	void moveSelectedModifier(AppState& app, int direction)
+	{
+		if (app.selectedModifier < 0 || app.selectedModifier >= static_cast<int>(app.modifierStack.size()))
+		{
+			return;
+		}
+		const int target = app.selectedModifier + direction;
+		if (target < 0 || target >= static_cast<int>(app.modifierStack.size()))
+		{
+			return;
+		}
+		std::swap(app.modifierStack[static_cast<std::size_t>(app.selectedModifier)], app.modifierStack[static_cast<std::size_t>(target)]);
+		app.selectedModifier = target;
+		app.modifierPreviewDirty = true;
+	}
+
+	const char* modifierTypeName(easygen::TerrainModifierType type)
+	{
+		switch (type)
+		{
+		case easygen::TerrainModifierType::Hill: return "Hill";
+		case easygen::TerrainModifierType::Sphere: return "Sphere";
+		case easygen::TerrainModifierType::Cone: return "Cone";
+		case easygen::TerrainModifierType::Noise: return "Noise";
+		case easygen::TerrainModifierType::Scale: return "Scale";
+		case easygen::TerrainModifierType::Level: return "Level";
+		case easygen::TerrainModifierType::Smooth: return "Smooth";
+		case easygen::TerrainModifierType::Terrace: return "Terrace";
+		case easygen::TerrainModifierType::Erosion: return "Erosion";
+		case easygen::TerrainModifierType::Mdf: return "MDF";
+		}
+		return "Modifier";
 	}
 
 	void placeModifierAtView(AppState& app)
@@ -2031,6 +2275,7 @@ namespace
 		{
 			app.modifier.x = hit.x;
 			app.modifier.y = hit.y;
+			syncModifierToStack(app);
 			app.modifierPreviewDirty = true;
 			app.status = "Placed modifier at view center";
 		}
@@ -2620,18 +2865,72 @@ namespace
 		}
 		glDisable(GL_TEXTURE_2D);
 		glDisable(GL_BLEND);
-		glLineWidth(2.0f);
-		glBegin(GL_LINE_LOOP);
-		const int segments = 64;
-		for (int i = 0; i < segments; ++i)
+		easygen::Vec3 hits[4];
+		int hitCount = 1;
+		hits[0] = app.cursorTerrainHit;
+		const double centerX = (app.terrain.minX() + app.terrain.maxX()) * 0.5;
+		const double centerY = (app.terrain.minY() + app.terrain.maxY()) * 0.5;
+		auto addHit = [&](const easygen::Vec3& candidate) {
+			for (int i = 0; i < hitCount; ++i)
+			{
+				if (std::fabs(hits[i].x - candidate.x) < 1e-6 && std::fabs(hits[i].y - candidate.y) < 1e-6)
+				{
+					return;
+				}
+			}
+			if (hitCount < 4)
+			{
+				hits[hitCount++] = candidate;
+			}
+		};
+		if ((app.brushSymmetry & 1) != 0)
 		{
-			const double angle = static_cast<double>(i) / static_cast<double>(segments) * 3.14159265358979323846 * 2.0;
-			glVertex3d(
-				app.cursorTerrainHit.x + std::cos(angle) * app.brushRadius,
-				app.cursorTerrainHit.y + std::sin(angle) * app.brushRadius,
-				app.cursorTerrainHit.z);
+			addHit({ 2.0 * centerX - app.cursorTerrainHit.x, app.cursorTerrainHit.y, app.cursorTerrainHit.z });
 		}
-		glEnd();
+		if ((app.brushSymmetry & 2) != 0)
+		{
+			addHit({ app.cursorTerrainHit.x, 2.0 * centerY - app.cursorTerrainHit.y, app.cursorTerrainHit.z });
+		}
+		if ((app.brushSymmetry & 3) == 3)
+		{
+			addHit({ 2.0 * centerX - app.cursorTerrainHit.x, 2.0 * centerY - app.cursorTerrainHit.y, app.cursorTerrainHit.z });
+		}
+		const double innerFactor = app.brushFalloff > 0.0f
+			? std::sqrt(std::max(0.0, 1.0 - std::pow(0.5, 1.0 / app.brushFalloff)))
+			: 0.5;
+		glLineWidth(2.0f);
+		const int segments = 64;
+		for (int hitIndex = 0; hitIndex < hitCount; ++hitIndex)
+		{
+			glBegin(GL_LINE_LOOP);
+			for (int i = 0; i < segments; ++i)
+			{
+				const double angle = static_cast<double>(i) / static_cast<double>(segments) * 3.14159265358979323846 * 2.0;
+				glVertex3d(
+					hits[hitIndex].x + std::cos(angle) * app.brushRadius,
+					hits[hitIndex].y + std::sin(angle) * app.brushRadius,
+					hits[hitIndex].z);
+			}
+			glEnd();
+		}
+		if (app.sculptTool < 4)
+		{
+			glLineWidth(1.0f);
+			for (int hitIndex = 0; hitIndex < hitCount; ++hitIndex)
+			{
+				glBegin(GL_LINE_LOOP);
+				for (int i = 0; i < segments; ++i)
+				{
+					const double angle = static_cast<double>(i) / static_cast<double>(segments) * 3.14159265358979323846 * 2.0;
+					const double radius = app.brushRadius * innerFactor;
+					glVertex3d(
+						hits[hitIndex].x + std::cos(angle) * radius,
+						hits[hitIndex].y + std::sin(angle) * radius,
+						hits[hitIndex].z);
+				}
+				glEnd();
+			}
+		}
 		glLineWidth(1.0f);
 	}
 
@@ -2835,18 +3134,63 @@ namespace
 						pushUndo(app);
 						app.strokeActive = true;
 					}
-					if (app.sculptTool == 4)
+					easygen::Vec3 hits[4];
+					int hitCount = 1;
+					hits[0] = hit;
+					const double centerX = (app.terrain.minX() + app.terrain.maxX()) * 0.5;
+					const double centerY = (app.terrain.minY() + app.terrain.maxY()) * 0.5;
+					auto addHit = [&](const easygen::Vec3& candidate) {
+						for (int i = 0; i < hitCount; ++i)
+						{
+							if (std::fabs(hits[i].x - candidate.x) < 1e-6 && std::fabs(hits[i].y - candidate.y) < 1e-6)
+							{
+								return;
+							}
+						}
+						if (hitCount < 4)
+						{
+							hits[hitCount++] = candidate;
+						}
+					};
+					if ((app.brushSymmetry & 1) != 0)
 					{
-						app.terrain.paintLayer(hit, app.brushRadius, app.activeLayer);
+						addHit({ 2.0 * centerX - hit.x, hit.y, hit.z });
 					}
-					else
+					if ((app.brushSymmetry & 2) != 0)
 					{
-						app.terrain.sculpt(
-							hit,
-							app.brushRadius,
-							app.brushStrength,
-							static_cast<easygen::SculptTool>(app.sculptTool),
-							io.DeltaTime);
+						addHit({ hit.x, 2.0 * centerY - hit.y, hit.z });
+					}
+					if ((app.brushSymmetry & 3) == 3)
+					{
+						addHit({ 2.0 * centerX - hit.x, 2.0 * centerY - hit.y, hit.z });
+					}
+					for (int i = 0; i < hitCount; ++i)
+					{
+						if (app.sculptTool == 4)
+						{
+							app.terrain.paintLayer(hits[i], app.brushRadius, app.activeLayer);
+						}
+						else
+						{
+							int effectiveTool = app.sculptTool;
+							if (app.brushInvert)
+							{
+								if (effectiveTool == 0) effectiveTool = 1;
+								else if (effectiveTool == 1) effectiveTool = 0;
+							}
+							app.terrain.sculpt(
+								hits[i],
+								app.brushRadius,
+								app.brushStrength,
+								static_cast<easygen::SculptTool>(effectiveTool),
+								io.DeltaTime,
+								app.flattenHeight,
+								!app.flattenUseCursorHeight,
+								app.brushFalloff,
+								app.brushMaskHeight,
+								app.brushMaskMin,
+								app.brushMaskMax);
+						}
 					}
 					app.modifierPreviewDirty = true;
 					app.dirty = true;
@@ -2945,6 +3289,25 @@ namespace
 				if (ImGui::MenuItem("Save Project As..."))
 				{
 					saveProjectAs(app);
+				}
+				if (ImGui::BeginMenu("Recent Projects", !app.recentProjects.empty()))
+				{
+					for (int i = 0; i < static_cast<int>(app.recentProjects.size()); ++i)
+					{
+						ImGui::PushID(i);
+						const std::string label = std::filesystem::path(app.recentProjects[static_cast<std::size_t>(i)]).filename().string();
+						if (ImGui::MenuItem(label.c_str()))
+						{
+							openProjectAtPath(app, app.recentProjects[static_cast<std::size_t>(i)]);
+						}
+						ImGui::PopID();
+					}
+					ImGui::Separator();
+					if (ImGui::MenuItem("Clear Recent"))
+					{
+						app.recentProjects.clear();
+					}
+					ImGui::EndMenu();
 				}
 				ImGui::Separator();
 				if (ImGui::MenuItem("Open Reference Map..."))
@@ -3076,6 +3439,14 @@ namespace
 			ImGui::TextWrapped("%s", std::filesystem::path(app.heightmapImport.path).filename().string().c_str());
 			ImGui::InputFloat("Min height", &app.heightmapImport.minHeight, 16.0f, 128.0f, "%.1f");
 			ImGui::InputFloat("Max height", &app.heightmapImport.maxHeight, 16.0f, 128.0f, "%.1f");
+			ImGui::InputFloat("Vertical scale", &app.heightmapImport.verticalScale, 0.1f, 0.5f, "%.2f");
+			ImGui::InputFloat("Clip min", &app.heightmapImport.clipMin, 0.05f, 0.1f, "%.2f");
+			ImGui::InputFloat("Clip max", &app.heightmapImport.clipMax, 0.05f, 0.1f, "%.2f");
+			ImGui::InputInt("Smoothing passes", &app.heightmapImport.smoothingPasses, 1, 4);
+			ImGui::BeginDisabled(app.heightmapImport.resize);
+			ImGui::InputInt("Target cells X", &app.heightmapImport.targetCellsX, 1, 16);
+			ImGui::InputInt("Target cells Y", &app.heightmapImport.targetCellsY, 1, 16);
+			ImGui::EndDisabled();
 			ImGui::Checkbox("Resize grid to image", &app.heightmapImport.resize);
 			if (ImGui::Button("Import"))
 			{
@@ -3198,7 +3569,12 @@ namespace
 		if (ImGui::BeginPopupModal("Preferences", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
 		{
 			bool projectSettingsChanged = false;
-			projectSettingsChanged |= ImGui::InputText("Texture root", app.textureRoot, sizeof(app.textureRoot));
+			if (ImGui::InputText("Texture root", app.textureRoot, sizeof(app.textureRoot)))
+			{
+				projectSettingsChanged = true;
+				reloadTextures(app);
+				app.textureBrowser.scanRequested = true;
+			}
 			projectSettingsChanged |= ImGui::InputText("Material root", app.materialOutputRoot, sizeof(app.materialOutputRoot));
 			projectSettingsChanged |= ImGui::SliderFloat("Fly speed", &app.flySpeed, 100.0f, 4000.0f, "%.0f");
 			ImGui::SliderFloat("Player height", &app.playerHeight, 16.0f, 256.0f, "%.0f");
@@ -3260,31 +3636,54 @@ namespace
 		}
 		if (ImGui::BeginPopupModal("Texture Browser", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
 		{
+			const std::string activeLayerName = app.activeLayer >= 0 && app.activeLayer < static_cast<int>(app.material.layers.size())
+				? app.material.layers[static_cast<std::size_t>(app.activeLayer)].name
+				: "None";
+			ImGui::Button(("Drop a texture here to assign it to: " + activeLayerName + "##texture-drop").c_str(), ImVec2(-1.0f, 30.0f));
+			if (ImGui::BeginDragDropTarget())
+			{
+				if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("EASYGEN_TEXTURE"))
+				{
+					assignTextureToActiveLayer(app, static_cast<const char*>(payload->Data));
+				}
+				ImGui::EndDragDropTarget();
+			}
 			ImGui::InputText("Filter", app.textureBrowser.filter, sizeof(app.textureBrowser.filter));
 			ImGui::Text("%zu textures", app.textureBrowser.entries.size());
 			const std::string filter = lowerString(app.textureBrowser.filter);
 			if (ImGui::BeginChild("##texture-browser-list", ImVec2(560.0f, 420.0f), true))
 			{
-				for (const std::string& entry : app.textureBrowser.entries)
+				for (int i = 0; i < static_cast<int>(app.textureBrowser.entries.size()); ++i)
 				{
+					const std::string& entry = app.textureBrowser.entries[static_cast<std::size_t>(i)];
 					if (!filter.empty() && lowerString(entry).find(filter) == std::string::npos)
 					{
 						continue;
 					}
-					if (ImGui::Selectable(entry.c_str()))
+					ImGui::PushID(i);
+					const GLuint thumbnail = textureBrowserThumbnail(app, entry);
+					if (thumbnail != 0)
 					{
-						if (app.activeLayer >= 0 && app.activeLayer < static_cast<int>(app.material.layers.size()))
-						{
-							app.material.layers[static_cast<std::size_t>(app.activeLayer)].texture = entry;
-							syncLayerBuffers(app);
-							reloadTextures(app);
-							app.dirty = true;
-							updateWindowTitle(app);
-							app.status = "Selected texture: " + entry;
-						}
+						ImGui::Image(static_cast<ImTextureID>(thumbnail), ImVec2(64.0f, 64.0f), ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
+					}
+					else
+					{
+						ImGui::Dummy(ImVec2(64.0f, 64.0f));
+					}
+					ImGui::SameLine();
+					if (ImGui::Selectable(entry.c_str(), false, 0, ImVec2(0.0f, 64.0f)))
+					{
+						assignTextureToActiveLayer(app, entry);
 						app.textureBrowser.open = false;
 						ImGui::CloseCurrentPopup();
 					}
+					if (ImGui::BeginDragDropSource())
+					{
+						ImGui::SetDragDropPayload("EASYGEN_TEXTURE", entry.c_str(), entry.size() + 1);
+						ImGui::TextUnformatted(entry.c_str());
+						ImGui::EndDragDropSource();
+					}
+					ImGui::PopID();
 				}
 			}
 			ImGui::EndChild();
@@ -3557,14 +3956,107 @@ namespace
 		if (app.sculptTool < 4)
 		{
 			ImGui::SliderFloat("Strength", &app.brushStrength, 0.1f, 8.0f, "%.1f");
+			ImGui::SliderFloat("Falloff", &app.brushFalloff, 0.25f, 4.0f, "%.2f");
+			if (app.sculptTool <= 1)
+			{
+				ImGui::Checkbox("Invert raise/lower", &app.brushInvert);
+			}
+			if (app.sculptTool == 3)
+			{
+				ImGui::Checkbox("Use cursor height", &app.flattenUseCursorHeight);
+				ImGui::BeginDisabled(app.flattenUseCursorHeight);
+				ImGui::InputFloat("Flatten height", &app.flattenHeight, 8.0f, 32.0f, "%.1f");
+				ImGui::EndDisabled();
+				if (ImGui::Button("Pick from Cursor") && app.cursorTerrainValid)
+				{
+					app.flattenHeight = static_cast<float>(app.cursorTerrainHit.z);
+					app.flattenUseCursorHeight = false;
+				}
+			}
+			ImGui::Checkbox("Height mask", &app.brushMaskHeight);
+			if (app.brushMaskHeight)
+			{
+				ImGui::SliderFloat("Mask min", &app.brushMaskMin, -2048.0f, 4096.0f, "%.0f");
+				ImGui::SliderFloat("Mask max", &app.brushMaskMax, -2048.0f, 4096.0f, "%.0f");
+			}
 		}
+		ImGui::Combo("Symmetry", &app.brushSymmetry, "None\0X\0Y\0X + Y\0");
 		}
 		if (app.activeTool == 3)
 		{
 		ImGui::SeparatorText("Modifiers");
+		if (app.modifierStack.empty())
+		{
+			ImGui::TextUnformatted("No modifiers in the stack.");
+		}
+		else if (ImGui::BeginChild("##modifier-stack", ImVec2(0.0f, 110.0f), true))
+		{
+			for (int i = 0; i < static_cast<int>(app.modifierStack.size()); ++i)
+			{
+				easygen::TerrainModifier& item = app.modifierStack[static_cast<std::size_t>(i)];
+				ImGui::PushID(i);
+				bool enabled = item.enabled;
+				if (ImGui::Checkbox("##enabled", &enabled))
+				{
+					item.enabled = enabled;
+					app.modifierPreviewDirty = true;
+				}
+				ImGui::SameLine();
+				const std::string label = std::string(modifierTypeName(item.type)) + "##stack-item";
+				if (ImGui::Selectable(label.c_str(), app.selectedModifier == i))
+				{
+					app.selectedModifier = i;
+					app.modifier = item;
+					app.modifierPreviewDirty = true;
+				}
+				ImGui::PopID();
+			}
+		}
+		if (!app.modifierStack.empty())
+		{
+			ImGui::EndChild();
+		}
+		if (ImGui::Button("Add Modifier"))
+		{
+			addModifierToStack(app);
+		}
+		ImGui::SameLine();
+		ImGui::BeginDisabled(app.selectedModifier < 0);
+		if (ImGui::Button("Remove"))
+		{
+			removeSelectedModifier(app);
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Up"))
+		{
+			moveSelectedModifier(app, -1);
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Down"))
+		{
+			moveSelectedModifier(app, 1);
+		}
+		ImGui::EndDisabled();
+		ImGui::SameLine();
+		ImGui::BeginDisabled(app.modifierStack.empty());
+		if (ImGui::Button("Apply Stack"))
+		{
+			applyModifier(app);
+		}
+		ImGui::EndDisabled();
+		ImGui::SameLine();
+		if (ImGui::Button("Clear"))
+		{
+			app.modifierStack.clear();
+			app.selectedModifier = -1;
+			app.modifierPreview = false;
+			app.previewTerrain = easygen::Terrain{};
+			app.modifierPreviewDirty = true;
+		}
+		ImGui::SeparatorText(app.selectedModifier >= 0 ? "Selected Modifier" : "New Modifier");
 		bool modifierChanged = false;
 		int modifierType = static_cast<int>(app.modifier.type);
-		if (ImGui::Combo("Type", &modifierType, "Hill\0Sphere\0Cone\0Noise\0Scale\0Level\0Smooth\0Terrace\0MDF Script\0"))
+		if (ImGui::Combo("Type", &modifierType, "Hill\0Sphere\0Cone\0Noise\0Scale\0Level\0Smooth\0Terrace\0Erosion\0MDF Script\0"))
 		{
 			app.modifier.type = static_cast<easygen::TerrainModifierType>(modifierType);
 			modifierChanged = true;
@@ -3599,6 +4091,11 @@ namespace
 		modifierChanged |= ImGui::InputDouble("Radius", &app.modifier.radius, 16.0, 128.0, "%.1f");
 		modifierChanged |= ImGui::InputDouble("Height", &app.modifier.height, 8.0, 64.0, "%.1f");
 		modifierChanged |= ImGui::InputDouble("Scale", &app.modifier.scale, 0.1, 0.5, "%.2f");
+		if (app.modifier.type == easygen::TerrainModifierType::Erosion)
+		{
+			modifierChanged |= ImGui::InputInt("Iterations", &app.modifier.iterations, 1, 16);
+			app.modifier.iterations = std::clamp(app.modifier.iterations, 1, 512);
+		}
 		int seed = static_cast<int>(app.modifier.seed);
 		if (ImGui::InputInt("Seed", &seed))
 		{
@@ -3626,17 +4123,20 @@ namespace
 			}
 		}
 		ImGui::SameLine();
-		if (ImGui::Button("Apply Modifier"))
+		ImGui::BeginDisabled(app.modifierStack.empty());
+		if (ImGui::Button("Apply Stack"))
 		{
 			applyModifier(app);
 		}
+		ImGui::EndDisabled();
 		if (modifierChanged)
 		{
+			syncModifierToStack(app);
 			app.modifierPreviewDirty = true;
 		}
 		if (app.modifierPreview)
 		{
-			ImGui::TextUnformatted("Preview active. Apply to commit or uncheck Preview to discard.");
+			ImGui::TextUnformatted("Preview active. Apply Stack bakes it; uncheck Preview to discard.");
 		}
 		}
 
@@ -3734,6 +4234,11 @@ namespace
 				state.material.layers[static_cast<std::size_t>(i)].texture = textureBefore;
 				pushUndoState(app, std::move(state));
 			}
+			if (!layer.texture.empty() && (static_cast<std::size_t>(i) >= app.layerTextures.size() || app.layerTextures[static_cast<std::size_t>(i)] == 0))
+			{
+				ImGui::SameLine();
+				ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "Missing");
+			}
 			ImGui::PopID();
 		}
 		if (ImGui::Button("Add Layer") && app.material.layers.size() < app.layerTextureBuffers.size())
@@ -3776,6 +4281,8 @@ namespace
 		if (ImGui::InputText("Texture root", app.textureRoot, sizeof(app.textureRoot)))
 		{
 			app.dirty = true;
+			reloadTextures(app);
+			app.textureBrowser.scanRequested = true;
 			updateWindowTitle(app);
 		}
 		if (ImGui::Button("Reload Textures"))
@@ -3802,6 +4309,18 @@ namespace
 			}
 		}
 		ImGui::Text("Loaded textures: %d / %zu", loadedTextures, app.material.layers.size());
+		int missingTextures = 0;
+		for (std::size_t i = 0; i < app.material.layers.size(); ++i)
+		{
+			if (!app.material.layers[i].texture.empty() && (i >= app.layerTextures.size() || app.layerTextures[i] == 0))
+			{
+				++missingTextures;
+			}
+		}
+		if (missingTextures > 0)
+		{
+			ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "Missing textures: %d", missingTextures);
+		}
 		}
 
 		if (app.activeTool == 7)
@@ -3888,28 +4407,47 @@ namespace
 			ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar |
 			ImGuiWindowFlags_NoScrollWithMouse);
 		ImGui::TextUnformatted(app.status.c_str());
-		ImGui::SameLine(std::max(0.0f, io.DisplaySize.x - 620.0f));
+		ImGui::SameLine(std::max(0.0f, io.DisplaySize.x - 780.0f));
 		const std::string layerName = app.activeLayer >= 0 && app.activeLayer < static_cast<int>(app.material.layers.size())
 			? app.material.layers[static_cast<std::size_t>(app.activeLayer)].name
 			: "None";
+		char brushInfo[160]{};
+		if (app.activeTool == 1)
+		{
+			std::snprintf(
+				brushInfo,
+				sizeof(brushInfo),
+				"  |  R: %.0f  S: %.1f  F: %.2f%s%s",
+				app.brushRadius,
+				app.brushStrength,
+				app.brushFalloff,
+				app.brushInvert ? "  Inv" : "",
+				app.brushMaskHeight ? "  Mask" : "");
+		}
+		else if (app.activeTool == 2)
+		{
+			std::snprintf(brushInfo, sizeof(brushInfo), "  |  Paint R: %.0f", app.brushRadius);
+		}
 		if (app.cursorTerrainValid)
 		{
 			ImGui::Text(
-				"X: %.1f  Y: %.1f  H: %.1f  |  Layer: %s  |  %s  |  %.0f FPS",
+				"X: %.1f  Y: %.1f  H: %.1f  |  Layer: %s  |  %s  |  %.0f FPS%s",
 				app.cursorTerrainHit.x,
 				app.cursorTerrainHit.y,
 				app.cursorTerrainHit.z,
 				layerName.c_str(),
 				app.dirty ? "Unsaved" : "Saved",
-				io.Framerate);
+				io.Framerate,
+				brushInfo);
 		}
 		else
 		{
 			ImGui::Text(
-				"X: --  |  Layer: %s  |  %s  |  %.0f FPS",
+				"X: --  |  Layer: %s  |  %s  |  %.0f FPS%s",
 				layerName.c_str(),
 				app.dirty ? "Unsaved" : "Saved",
-				io.Framerate);
+				io.Framerate,
+				brushInfo);
 		}
 		ImGui::End();
 	}

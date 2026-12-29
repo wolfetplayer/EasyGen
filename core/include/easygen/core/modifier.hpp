@@ -19,6 +19,7 @@ namespace easygen
 		Level,
 		Smooth,
 		Terrace,
+		Erosion,
 		Mdf
 	};
 
@@ -39,6 +40,8 @@ namespace easygen
 		double              height = 64.0;
 		double              scale = 1.0;
 		unsigned            seed = 1;
+		int                 iterations = 64;
+		bool                enabled = true;
 		std::shared_ptr<MdfProgram> program;
 	};
 

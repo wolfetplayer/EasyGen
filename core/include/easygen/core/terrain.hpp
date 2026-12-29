@@ -68,7 +68,9 @@ namespace easygen
 		void   removeLayer(int layer);
 		void   paintLayer(const Vec3& hit, double radius, int layer);
 		bool   raycast(const Ray& ray, Vec3& hit) const;
-		void   sculpt(const Vec3& hit, double radius, double strength, SculptTool tool, double deltaSeconds);
+	void   sculpt(const Vec3& hit, double radius, double strength, SculptTool tool, double deltaSeconds,
+	              double flattenHeight = 0.0, bool useFlattenHeight = false, double falloffPower = 2.0,
+	              bool useHeightMask = false, double maskMinHeight = 0.0, double maskMaxHeight = 0.0);
 		bool   faceInverted(int x, int y) const;
 		bool   triangleExcluded(int x, int y, int triangle) const;
 		void   swapDiagonal(int x, int y);

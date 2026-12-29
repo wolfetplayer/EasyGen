@@ -52,6 +52,20 @@ namespace easygen
 			double      scale = 1.0;
 		};
 		std::vector<Model> models;
+		struct Modifier
+		{
+			int      type = 0;
+			int      mode = 0;
+			double   x = 0.0;
+			double   y = 0.0;
+			double   radius = 512.0;
+			double   height = 64.0;
+			double   scale = 1.0;
+			unsigned seed = 1;
+			int      iterations = 64;
+			bool     enabled = true;
+		};
+		std::vector<Modifier> modifiers;
 	};
 
 	bool saveProject(const Project& project, const std::string& path, std::string& error);

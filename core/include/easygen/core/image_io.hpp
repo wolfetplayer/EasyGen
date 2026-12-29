@@ -10,6 +10,12 @@ namespace easygen
 	{
 		double minHeight = 0.0;
 		double maxHeight = 1024.0;
+		double verticalScale = 1.0;
+		double clipMin = 0.0;
+		double clipMax = 1.0;
+		int    smoothingPasses = 0;
+		int    targetCellsX = 0;
+		int    targetCellsY = 0;
 		bool   resizeToImage = false;
 	};
 

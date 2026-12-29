@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iterator>
+#include <unordered_set>
 #include <zlib.h>
 
 #if defined(__GNUC__)
@@ -62,6 +63,11 @@ namespace easygen
 			return name.find('.', slash == std::string::npos ? 0 : slash) != std::string::npos;
 		}
 
+		bool isImageExtension(const std::string& extension)
+		{
+			return extension == ".tga" || extension == ".jpg" || extension == ".jpeg" || extension == ".png";
+		}
+
 		bool readFile(const std::filesystem::path& path, std::vector<unsigned char>& data)
 		{
 			std::ifstream file(path, std::ios::binary);
@@ -106,6 +112,62 @@ namespace easygen
 				m_archives.push_back(std::move(archive));
 			}
 		}
+	}
+
+	std::vector<std::string> TextureLibrary::listTextures() const
+	{
+		std::unordered_set<std::string> names;
+		for (const auto& root : m_roots)
+		{
+			std::error_code code;
+			for (auto it = std::filesystem::recursive_directory_iterator(root, std::filesystem::directory_options::skip_permission_denied, code);
+			     !code && it != std::filesystem::recursive_directory_iterator();
+			     it.increment(code))
+			{
+				std::error_code fileCode;
+				if (!it->is_regular_file(fileCode))
+				{
+					continue;
+				}
+				if (!isImageExtension(lower(it->path().extension().string())))
+				{
+					continue;
+				}
+				std::error_code relativeCode;
+				const std::filesystem::path relative = std::filesystem::relative(it->path(), root, relativeCode);
+				if (relativeCode || relative.empty())
+				{
+					continue;
+				}
+				std::string name = relative.generic_string();
+				const std::size_t dot = name.find_last_of('.');
+				if (dot != std::string::npos)
+				{
+					name.resize(dot);
+				}
+				names.insert(name);
+			}
+		}
+		for (const auto& archive : m_archives)
+		{
+			for (const auto& entry : archive.entries)
+			{
+				if (!isImageExtension(lower(std::filesystem::path(entry.first).extension().string())))
+				{
+					continue;
+				}
+				std::string name = entry.first;
+				const std::size_t dot = name.find_last_of('.');
+				if (dot != std::string::npos)
+				{
+					name.resize(dot);
+				}
+				names.insert(name);
+			}
+		}
+		std::vector<std::string> result(names.begin(), names.end());
+		std::sort(result.begin(), result.end());
+		return result;
 	}
 
 	bool TextureLibrary::readArchive(const std::filesystem::path& path, ZipArchive& archive)

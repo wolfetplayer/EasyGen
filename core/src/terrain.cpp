@@ -803,7 +803,9 @@ namespace easygen
 		y1 = std::min(m_cellsY, static_cast<int>(std::ceil((y + radius - m_minY) / cellHeight())));
 	}
 
-	void Terrain::sculpt(const Vec3& hit, double radius, double strength, SculptTool tool, double deltaSeconds)
+	void Terrain::sculpt(const Vec3& hit, double radius, double strength, SculptTool tool, double deltaSeconds,
+	                     double flattenHeight, bool useFlattenHeight, double falloffPower,
+	                     bool useHeightMask, double maskMinHeight, double maskMaxHeight)
 	{
 		if (!valid() || radius <= 0.0 || strength <= 0.0)
 		{
@@ -836,10 +838,14 @@ namespace easygen
 				{
 					continue;
 				}
-
-				const double falloff = 1.0 - (distance / radius) * (distance / radius);
-				const double weight = falloff * falloff;
 				const std::size_t index = static_cast<std::size_t>(y) * static_cast<std::size_t>(m_cellsX + 1) + static_cast<std::size_t>(x);
+				if (useHeightMask && (m_heights[index] < maskMinHeight || m_heights[index] > maskMaxHeight))
+				{
+					continue;
+				}
+
+				const double falloff = std::max(0.0, 1.0 - (distance / radius) * (distance / radius));
+				const double weight = std::pow(falloff, std::max(0.01, falloffPower));
 
 				if (tool == SculptTool::Raise || tool == SculptTool::Lower)
 				{
@@ -865,7 +871,7 @@ namespace easygen
 				average /= neighbors;
 
 				const double blend = clamp(strength * dt * weight, 0.0, 1.0);
-				const double target = tool == SculptTool::Flatten ? hit.z : average;
+				const double target = tool == SculptTool::Flatten ? (useFlattenHeight ? flattenHeight : hit.z) : average;
 				m_heights[index] = original[index] + (target - original[index]) * blend;
 				changed = true;
 			}
