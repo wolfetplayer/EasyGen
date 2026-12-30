@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Terrain layers
+
+- Added a per-layer texture scale slider and Fit button to the Layers panel. Each layer can now tile its texture independently instead of sharing one global scale.
+- Per-layer texture scale is saved in projects and applied to standard, Q3Map2, and WolfET shader exports.
+- Project files now use format version 6; older projects load with their previous global texture scale applied to every layer.
+
+### Undo
+
+- Tree planter strokes, model placement, removal, and transform edits now participate in undo/redo.
+
+### Terrain painting
+
+- Layer painting now evaluates the whole brush stroke and refuses only vertex changes that would leave a triangle with three distinct layers in the final stroke result. EasyGen only supports one- and two-layer shaders, so such triangles cannot be blended correctly. Painting a complete triangle to a new layer works; a partial stroke that would leave three layers is skipped.
+- Existing projects are checked on open. Three-layer triangles are repaired by moving the highest-index vertex to the middle layer, and the project is marked modified so the fix can be saved.
+
 ## EasyGen 2.0.3
 
 ### Tree planter

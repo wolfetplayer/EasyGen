@@ -507,6 +507,7 @@ namespace easygen
 			TerrainLayer layer;
 			layer.name = "Layer " + std::to_string(index);
 			layer.texture = "textures/terrain/terrain_" + std::to_string(index);
+			layer.textureScale = material.referenceTextureScale;
 			if (image.hasPalette && index < 256)
 			{
 				layer.color = {

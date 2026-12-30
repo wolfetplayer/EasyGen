@@ -15,10 +15,11 @@ namespace easygen
 	namespace
 	{
 		constexpr char kAppName[8] = { 'E', 'A', 'S', 'Y', 'G', 'E', 'N', '\0' };
-	constexpr float kVersion = 5.0f;
+	constexpr float kVersion = 6.0f;
+	constexpr float kVersion5 = 5.0f;
 	constexpr float kVersion4 = 4.0f;
 	constexpr float kVersion3 = 3.0f;
-		constexpr float kVersion2 = 2.0f;
+	constexpr float kVersion2 = 2.0f;
 		constexpr char kMagic[4] = { 'E', 'G', 'P', '2' };
 		constexpr std::size_t kMaxString = 4096;
 		constexpr std::uint32_t kMaxVertices = 4u * 1024u * 1024u;
@@ -413,6 +414,19 @@ namespace easygen
 			error = "project material has an invalid layer count";
 			return false;
 		}
+		if (!std::isfinite(project.material.referenceTextureScale) || project.material.referenceTextureScale <= 0.0f)
+		{
+			error = "project material has an invalid reference texture scale";
+			return false;
+		}
+		for (const TerrainLayer& layer : project.material.layers)
+		{
+			if (!std::isfinite(layer.textureScale) || layer.textureScale <= 0.0f)
+			{
+				error = "project material has an invalid layer texture scale";
+				return false;
+			}
+		}
 
 		std::ofstream out(path, std::ios::binary | std::ios::trunc);
 		if (!out)
@@ -486,9 +500,12 @@ namespace easygen
 			writePod(out, layer.color[2]);
 			writePod(out, layer.width);
 			writePod(out, layer.height);
+			writePod(out, layer.textureScale);
 		}
 
-		writeSettings(out, project.settings);
+		ProjectSettings settings = project.settings;
+		settings.textureScale = project.material.referenceTextureScale;
+		writeSettings(out, settings);
 		const std::uint32_t modelCount = static_cast<std::uint32_t>(project.models.size());
 		writePod(out, modelCount);
 		for (const Project::Model& model : project.models)
@@ -557,8 +574,9 @@ namespace easygen
 			project = std::move(legacy);
 			return true;
 		}
-		if (std::fabs(version - kVersion) > 0.001f && std::fabs(version - kVersion4) > 0.001f &&
-		    std::fabs(version - kVersion3) > 0.001f && std::fabs(version - kVersion2) > 0.001f)
+		if (std::fabs(version - kVersion) > 0.001f && std::fabs(version - kVersion5) > 0.001f &&
+		    std::fabs(version - kVersion4) > 0.001f && std::fabs(version - kVersion3) > 0.001f &&
+		    std::fabs(version - kVersion2) > 0.001f)
 		{
 			error = "legacy EasyGen project version " + std::to_string(version) + " is not supported";
 			return false;
@@ -665,6 +683,14 @@ namespace easygen
 				error = "invalid project material: " + path;
 				return false;
 			}
+			if (version >= 5.5f)
+			{
+				if (!readPod(in, layer.textureScale) || !finite(layer.textureScale) || layer.textureScale <= 0.0f)
+				{
+					error = "invalid project material: " + path;
+					return false;
+				}
+			}
 		}
 		for (const std::int32_t index : alpha)
 		{
@@ -680,6 +706,15 @@ namespace easygen
 		{
 			error = "invalid project settings: " + path;
 			return false;
+		}
+		const float referenceTextureScale = settings.textureScale > 0.0f ? settings.textureScale : 256.0f;
+		material.referenceTextureScale = referenceTextureScale;
+		if (version < 5.5f)
+		{
+			for (TerrainLayer& layer : material.layers)
+			{
+				layer.textureScale = referenceTextureScale;
+			}
 		}
 		std::vector<Project::Model> models;
 		if (version >= 3.5f)

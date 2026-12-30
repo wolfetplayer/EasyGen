@@ -167,6 +167,19 @@ namespace easygen
 			std::ostringstream out;
 			out << std::fixed << std::setprecision(6);
 
+			auto layerFactor = [&](const TerrainLayer& layer) {
+				const double reference = std::max(1.0, static_cast<double>(material.referenceTextureScale));
+				const double scale = std::max(1.0, static_cast<double>(layer.textureScale));
+				return reference / scale;
+			};
+			auto writeTcmodFactor = [&](const TerrainLayer& layer) {
+				const double factor = layerFactor(layer);
+				if (std::fabs(factor - 1.0) > 1e-6)
+				{
+					out << "\t\ttcmod scale " << factor << ' ' << factor << "\n";
+				}
+			};
+
 			if (shaderTemplate == TerrainExportOptions::ShaderTemplate::Q3Map2)
 			{
 				const int sgen = std::max(1, static_cast<int>(std::lround(cellX)));
@@ -181,6 +194,7 @@ namespace easygen
 					out << "\tq3map_tcGen ivector ( " << sgen << " 0 0 ) ( 0 " << tgen << " 0 )\n";
 					out << "\t{\n";
 					out << "\t\tmap " << normalizeTexturePath(material.layers[i].texture, static_cast<int>(i)) << "\n";
+					writeTcmodFactor(material.layers[i]);
 					out << "\t}\n";
 					out << "\t{\n";
 					out << "\t\tmap $lightmap\n";
@@ -201,9 +215,11 @@ namespace easygen
 						out << "\tq3map_tcGen ivector ( " << sgen << " 0 0 ) ( 0 " << tgen << " 0 )\n";
 						out << "\t{\n";
 						out << "\t\tmap " << normalizeTexturePath(material.layers[i].texture, static_cast<int>(i)) << "\n";
+						writeTcmodFactor(material.layers[i]);
 						out << "\t}\n";
 						out << "\t{\n";
 						out << "\t\tmap " << normalizeTexturePath(material.layers[j].texture, static_cast<int>(j)) << "\n";
+						writeTcmodFactor(material.layers[j]);
 						out << "\t\talphaGen vertex\n";
 						out << "\t\tblendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA\n";
 						out << "\t}\n";
@@ -219,6 +235,7 @@ namespace easygen
 				out << "{\n";
 				out << "\t{\n";
 				out << "\t\tmap " << normalizeTexturePath(baseLayer.texture, 0) << "\n";
+				writeTcmodFactor(baseLayer);
 				out << "\t\trgbGen vertex\n";
 				out << "\t}\n";
 				out << "}\n";
@@ -244,6 +261,7 @@ namespace easygen
 					out << "\tsurfaceparm grasssteps\n";
 					out << "\t{\n";
 					out << "\t\tmap " << normalizeTexturePath(material.layers[i].texture, static_cast<int>(i)) << "\n";
+					writeTcmodFactor(material.layers[i]);
 					out << "\t}\n";
 					out << "\t{\n";
 					out << "\t\tmap $lightmap\n";
@@ -263,9 +281,11 @@ namespace easygen
 						out << "\tsurfaceparm grasssteps\n";
 						out << "\t{\n";
 						out << "\t\tmap " << normalizeTexturePath(material.layers[i].texture, static_cast<int>(i)) << "\n";
+						writeTcmodFactor(material.layers[i]);
 						out << "\t}\n";
 						out << "\t{\n";
 						out << "\t\tmap " << normalizeTexturePath(material.layers[j].texture, static_cast<int>(j)) << "\n";
+						writeTcmodFactor(material.layers[j]);
 						out << "\t\tblendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA\n";
 						out << "\t\talphaGen vertex\n";
 						out << "\t}\n";
@@ -281,6 +301,9 @@ namespace easygen
 
 			for (std::size_t i = 0; i < material.layers.size(); ++i)
 			{
+				const double factor = layerFactor(material.layers[i]);
+				const double layerScaleX = scaleX * factor;
+				const double layerScaleY = scaleY * factor;
 				out << "textures/" << shaderBase << '_' << i << "\n";
 				out << "{\n";
 				out << "\tsurfaceparm nolightmap\n";
@@ -289,7 +312,7 @@ namespace easygen
 				out << "\t{\n";
 				out << "\t\tmap " << normalizeTexturePath(material.layers[i].texture, static_cast<int>(i)) << "\n";
 				out << "\t\trgbGen vertex\n";
-				out << "\t\ttcmod scale " << scaleX << ' ' << scaleY << "\n";
+				out << "\t\ttcmod scale " << layerScaleX << ' ' << layerScaleY << "\n";
 				out << "\t}\n";
 				out << "}\n\n";
 			}
@@ -298,6 +321,8 @@ namespace easygen
 			{
 				for (std::size_t j = i + 1; j < material.layers.size(); ++j)
 				{
+					const double factorI = layerFactor(material.layers[i]);
+					const double factorJ = layerFactor(material.layers[j]);
 					out << "textures/" << shaderBase << '_' << i << "to" << j << "\n";
 					out << "{\n";
 					out << "\tsurfaceparm nolightmap\n";
@@ -307,13 +332,13 @@ namespace easygen
 					out << "\t\tmap " << normalizeTexturePath(material.layers[i].texture, static_cast<int>(i)) << "\n";
 					out << "\t\trgbGen vertex\n";
 					out << "\t\talphaGen vertex\n";
-					out << "\t\ttcmod scale " << scaleX << ' ' << scaleY << "\n";
+					out << "\t\ttcmod scale " << scaleX * factorI << ' ' << scaleY * factorI << "\n";
 					out << "\t}\n";
 					out << "\t{\n";
 					out << "\t\tmap " << normalizeTexturePath(material.layers[j].texture, static_cast<int>(j)) << "\n";
 					out << "\t\trgbGen vertex\n";
 					out << "\t\talphaGen vertex\n";
-					out << "\t\ttcmod scale " << scaleX << ' ' << scaleY << "\n";
+					out << "\t\ttcmod scale " << scaleX * factorJ << ' ' << scaleY * factorJ << "\n";
 					out << "\t\tblendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA\n";
 					out << "\t}\n";
 					out << "}\n\n";
@@ -328,7 +353,8 @@ namespace easygen
 			out << "\t{\n";
 			out << "\t\tmap " << normalizeTexturePath(baseLayer.texture, 0) << "\n";
 			out << "\t\trgbGen vertex\n";
-			out << "\t\ttcmod scale " << scaleX << ' ' << scaleY << "\n";
+			const double baseFactor = layerFactor(baseLayer);
+			out << "\t\ttcmod scale " << scaleX * baseFactor << ' ' << scaleY * baseFactor << "\n";
 			out << "\t}\n";
 			out << "}\n";
 			return out.str();
@@ -568,6 +594,7 @@ namespace easygen
 				layer.texture = "textures/terrain/terrain_" + std::to_string(i);
 				const float shade = levels > 1 ? 0.2f + 0.7f * static_cast<float>(i) / static_cast<float>(levels - 1) : 0.5f;
 				layer.color = { shade, shade, shade };
+				layer.textureScale = material.referenceTextureScale;
 			}
 		}
 		for (int y = 0; y <= terrain.cellsY(); ++y)
@@ -708,6 +735,155 @@ namespace easygen
 		m_dirty = true;
 	}
 
+	void Terrain::triangleVertices(int x, int y, int triangle, int (&vx)[3], int (&vy)[3]) const
+	{
+		const bool inverted = faceInverted(x, y);
+		if (triangle == 0)
+		{
+			vx[0] = x;     vy[0] = y;
+			vx[1] = x + 1; vy[1] = y;
+			vx[2] = inverted ? x : x + 1;
+			vy[2] = y + 1;
+		}
+		else
+		{
+			vx[0] = inverted ? x + 1 : x;
+			vy[0] = y;
+			vx[1] = x + 1; vy[1] = y + 1;
+			vx[2] = x;     vy[2] = y + 1;
+		}
+	}
+
+	bool Terrain::wouldCreateThreeLayerTriangle(int x, int y, int layer) const
+	{
+		if (!valid() || x < 0 || x > m_cellsX || y < 0 || y > m_cellsY)
+		{
+			return false;
+		}
+		for (int cy = std::max(0, y - 1); cy <= std::min(m_cellsY - 1, y); ++cy)
+		{
+			for (int cx = std::max(0, x - 1); cx <= std::min(m_cellsX - 1, x); ++cx)
+			{
+				for (int triangle = 0; triangle < 2; ++triangle)
+				{
+					if (triangleExcluded(cx, cy, triangle))
+					{
+						continue;
+					}
+					int vx[3];
+					int vy[3];
+					triangleVertices(cx, cy, triangle, vx, vy);
+					int  layers[3] = { 0, 0, 0 };
+					bool contains = false;
+					for (int i = 0; i < 3; ++i)
+					{
+						if (vx[i] == x && vy[i] == y)
+						{
+							layers[i] = layer;
+							contains = true;
+						}
+						else
+						{
+							layers[i] = layerAt(vx[i], vy[i]);
+						}
+					}
+					if (contains && layers[0] != layers[1] && layers[0] != layers[2] && layers[1] != layers[2])
+					{
+						return true;
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	int Terrain::countThreeLayerTriangles() const
+	{
+		if (!valid())
+		{
+			return 0;
+		}
+		int count = 0;
+		for (int y = 0; y < m_cellsY; ++y)
+		{
+			for (int x = 0; x < m_cellsX; ++x)
+			{
+				for (int triangle = 0; triangle < 2; ++triangle)
+				{
+					if (triangleExcluded(x, y, triangle))
+					{
+						continue;
+					}
+					int vx[3];
+					int vy[3];
+					triangleVertices(x, y, triangle, vx, vy);
+					const int a = layerAt(vx[0], vy[0]);
+					const int b = layerAt(vx[1], vy[1]);
+					const int c = layerAt(vx[2], vy[2]);
+					if (a != b && a != c && b != c)
+					{
+						++count;
+					}
+				}
+			}
+		}
+		return count;
+	}
+
+	int Terrain::repairThreeLayerTriangles()
+	{
+		if (!valid())
+		{
+			return 0;
+		}
+		int changes = 0;
+		bool changed = true;
+		while (changed)
+		{
+			changed = false;
+			for (int y = 0; y < m_cellsY; ++y)
+			{
+				for (int x = 0; x < m_cellsX; ++x)
+				{
+					for (int triangle = 0; triangle < 2; ++triangle)
+					{
+						if (triangleExcluded(x, y, triangle))
+						{
+							continue;
+						}
+						int vx[3];
+						int vy[3];
+						triangleVertices(x, y, triangle, vx, vy);
+						int layers[3] = {
+							layerAt(vx[0], vy[0]),
+							layerAt(vx[1], vy[1]),
+							layerAt(vx[2], vy[2])
+						};
+						if (layers[0] == layers[1] || layers[0] == layers[2] || layers[1] == layers[2])
+						{
+							continue;
+						}
+						int highest = 0;
+						if (layers[1] > layers[highest])
+						{
+							highest = 1;
+						}
+						if (layers[2] > layers[highest])
+						{
+							highest = 2;
+						}
+						const int lowest = std::min({ layers[0], layers[1], layers[2] });
+						const int median = layers[0] + layers[1] + layers[2] - lowest - layers[highest];
+						setLayer(vx[highest], vy[highest], median);
+						++changes;
+						changed = true;
+					}
+				}
+			}
+		}
+		return changes;
+	}
+
 	void Terrain::removeLayer(int layer)
 	{
 		if (layer < 0 || m_alpha.empty())
@@ -738,6 +914,13 @@ namespace easygen
 		const double innerRadius = radius * (1.0 - soft);
 		int x0, x1, y0, y1;
 		indexRange(hit.x, hit.y, radius, x0, x1, y0, y1);
+		struct Candidate
+		{
+			int x;
+			int y;
+			int oldLayer;
+		};
+		std::vector<Candidate> candidates;
 		for (int y = y0; y <= y1; ++y)
 		{
 			for (int x = x0; x <= x1; ++x)
@@ -759,7 +942,36 @@ namespace easygen
 						continue;
 					}
 				}
-				m_alpha[static_cast<std::size_t>(y) * static_cast<std::size_t>(m_cellsX + 1) + static_cast<std::size_t>(x)] = layer;
+				const std::size_t index = static_cast<std::size_t>(y) * static_cast<std::size_t>(m_cellsX + 1) + static_cast<std::size_t>(x);
+				if (m_alpha[index] == layer)
+				{
+					continue;
+				}
+				candidates.push_back({ x, y, m_alpha[index] });
+				m_alpha[index] = layer;
+			}
+		}
+		if (candidates.empty())
+		{
+			return;
+		}
+		bool changed = true;
+		while (changed)
+		{
+			changed = false;
+			for (const Candidate& candidate : candidates)
+			{
+				const std::size_t index = static_cast<std::size_t>(candidate.y) * static_cast<std::size_t>(m_cellsX + 1) +
+				                          static_cast<std::size_t>(candidate.x);
+				if (m_alpha[index] != layer)
+				{
+					continue;
+				}
+				if (wouldCreateThreeLayerTriangle(candidate.x, candidate.y, layer))
+				{
+					m_alpha[index] = candidate.oldLayer;
+					changed = true;
+				}
 			}
 		}
 		m_dirty = true;

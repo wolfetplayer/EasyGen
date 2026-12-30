@@ -51,11 +51,21 @@ namespace
 {
 	constexpr const char* kEasyGenVersion = "2.0.3";
 
+	struct ModelInstance
+	{
+		int          assetIndex = -1;
+		easygen::Vec3 origin;
+		double       yaw = 0.0;
+		double       scale = 1.0;
+	};
+
 	struct UndoState
 	{
-		easygen::Terrain         terrain;
-		easygen::TerrainMaterial material;
-		int                      activeLayer = 0;
+		easygen::Terrain             terrain;
+		easygen::TerrainMaterial     material;
+		int                          activeLayer = 0;
+		std::vector<ModelInstance>   modelInstances;
+		int                          selectedModelInstance = -1;
 	};
 
 	struct HeightmapImportState
@@ -78,14 +88,6 @@ namespace
 		std::string          path;
 		std::string          name;
 		easygen::Md3Model    model;
-	};
-
-	struct ModelInstance
-	{
-		int          assetIndex = -1;
-		easygen::Vec3 origin;
-		double       yaw = 0.0;
-		double       scale = 1.0;
 	};
 
 	struct ReferenceModelInfo
@@ -179,7 +181,6 @@ namespace
 		easygen::TerrainMaterial          material = easygen::defaultTerrainMaterial();
 		int                               activeLayer = 0;
 		bool                              texturedPreview = true;
-		float                             textureScale = 256.0f;
 		easygen::TextureLibrary           textureLibrary;
 		std::vector<GLuint>               layerTextures;
 		std::array<std::array<char, 256>, 256> layerTextureBuffers{};
@@ -408,6 +409,16 @@ namespace
 		app.modifierPreviewDirty = true;
 	}
 
+	int repairTerrainThreeLayerTriangles(easygen::Terrain& terrain)
+	{
+		const int count = terrain.countThreeLayerTriangles();
+		if (count > 0)
+		{
+			terrain.repairThreeLayerTriangles();
+		}
+		return count;
+	}
+
 	void syncLayerBuffers(AppState& app)
 	{
 		for (auto& buffer : app.layerTextureBuffers)
@@ -563,7 +574,7 @@ namespace
 
 	void pushUndo(AppState& app)
 	{
-		pushUndoState(app, UndoState{ app.terrain, app.material, app.activeLayer });
+		pushUndoState(app, UndoState{ app.terrain, app.material, app.activeLayer, app.modelInstances, app.selectedModelInstance });
 	}
 
 	void restoreUndoState(AppState& app, UndoState state)
@@ -571,7 +582,11 @@ namespace
 		app.terrain = std::move(state.terrain);
 		app.material = std::move(state.material);
 		app.activeLayer = state.activeLayer;
+		app.modelInstances = std::move(state.modelInstances);
+		app.selectedModelInstance = std::clamp(state.selectedModelInstance, -1, static_cast<int>(app.modelInstances.size()) - 1);
 		app.strokeActive = false;
+		app.planterStrokeActive = false;
+		app.planterAccumulator = 0.0;
 		syncTerrainFields(app);
 		reloadTextures(app);
 	}
@@ -582,7 +597,7 @@ namespace
 		{
 			return;
 		}
-		app.redoStack.push_back(UndoState{ app.terrain, app.material, app.activeLayer });
+		app.redoStack.push_back(UndoState{ app.terrain, app.material, app.activeLayer, app.modelInstances, app.selectedModelInstance });
 		UndoState state = std::move(app.undoStack.back());
 		app.undoStack.pop_back();
 		restoreUndoState(app, std::move(state));
@@ -597,7 +612,7 @@ namespace
 		{
 			return;
 		}
-		app.undoStack.push_back(UndoState{ app.terrain, app.material, app.activeLayer });
+		app.undoStack.push_back(UndoState{ app.terrain, app.material, app.activeLayer, app.modelInstances, app.selectedModelInstance });
 		UndoState state = std::move(app.redoStack.back());
 		app.redoStack.pop_back();
 		restoreUndoState(app, std::move(state));
@@ -1046,7 +1061,7 @@ namespace
 		settings.brushStrength = app.brushStrength;
 		settings.flySpeed = app.flySpeed;
 		settings.sculptTool = app.sculptTool;
-		settings.textureScale = app.textureScale;
+		settings.textureScale = app.material.referenceTextureScale;
 		settings.heightmapMin = app.heightmapMin;
 		settings.heightmapMax = app.heightmapMax;
 		settings.cameraX = app.camera.position.x;
@@ -1109,6 +1124,13 @@ namespace
 	void applyProject(AppState& app, const easygen::Project& project, const std::string& path, bool recovered)
 	{
 		app.terrain = project.terrain;
+		const int repairedThreeLayerTriangles = app.terrain.countThreeLayerTriangles();
+		easygen::Terrain originalTerrain;
+		if (repairedThreeLayerTriangles > 0)
+		{
+			originalTerrain = app.terrain;
+			app.terrain.repairThreeLayerTriangles();
+		}
 		app.material = project.material;
 		app.terrainFromProject = true;
 		app.projectHasSavedModels = !project.models.empty();
@@ -1135,7 +1157,7 @@ namespace
 		app.brushPresetIndex = 0;
 		app.flySpeed = settings.flySpeed;
 		app.sculptTool = std::clamp(settings.sculptTool, 0, 12);
-		app.textureScale = settings.textureScale;
+		app.material.referenceTextureScale = settings.textureScale > 0.0f ? settings.textureScale : 256.0f;
 		app.heightmapMin = settings.heightmapMin;
 		app.heightmapMax = settings.heightmapMax;
 		app.camera.position = { settings.cameraX, settings.cameraY, settings.cameraZ };
@@ -1219,8 +1241,14 @@ namespace
 		{
 			loadSavedModels(app, project.models);
 		}
+		if (repairedThreeLayerTriangles > 0)
+		{
+			app.status += " (repaired " + std::to_string(repairedThreeLayerTriangles) + " three-layer triangle" +
+			              (repairedThreeLayerTriangles == 1 ? "" : "s") + "; Ctrl+Z to undo)";
+			pushUndoState(app, UndoState{ std::move(originalTerrain), app.material, app.activeLayer, app.modelInstances, app.selectedModelInstance });
+		}
 		app.projectPath = recovered ? std::string() : path;
-		app.dirty = recovered;
+		app.dirty = recovered || repairedThreeLayerTriangles > 0;
 		app.autosaveTimer = 0.0;
 		if (!recovered)
 		{
@@ -1368,7 +1396,6 @@ namespace
 		app.undoStack.clear();
 		app.redoStack.clear();
 		app.flySpeed = 900.0f;
-		app.textureScale = 256.0f;
 		app.texturedPreview = true;
 		app.terrainWireframe = false;
 		app.terrainViewMode = 0;
@@ -1610,6 +1637,7 @@ namespace
 			app.status = "Failed to import alphamap: " + error;
 			return;
 		}
+		const int repairedThreeLayerTriangles = repairTerrainThreeLayerTriangles(terrain);
 		pushUndo(app);
 		app.terrain = std::move(terrain);
 		app.material = std::move(material);
@@ -1618,6 +1646,11 @@ namespace
 		app.dirty = true;
 		updateWindowTitle(app);
 		app.status = "Imported alphamap: " + path;
+		if (repairedThreeLayerTriangles > 0)
+		{
+			app.status += " (repaired " + std::to_string(repairedThreeLayerTriangles) + " three-layer triangle" +
+			              (repairedThreeLayerTriangles == 1 ? "" : "s") + ")";
+		}
 	}
 
 	void importExistingTerrain(AppState& app)
@@ -1664,6 +1697,7 @@ namespace
 			app.status = "Failed to import terrain: " + error;
 			return;
 		}
+		const int repairedThreeLayerTriangles = repairTerrainThreeLayerTriangles(imported.terrain);
 		if (imported.material.layers.size() > app.layerTextureBuffers.size())
 		{
 			showError(app, "terrain uses more than " + std::to_string(app.layerTextureBuffers.size()) + " layers");
@@ -1708,6 +1742,11 @@ namespace
 		if (!imported.warnings.empty())
 		{
 			app.status += " (" + std::to_string(imported.warnings.size()) + " warnings)";
+		}
+		if (repairedThreeLayerTriangles > 0)
+		{
+			app.status += " (repaired " + std::to_string(repairedThreeLayerTriangles) + " three-layer triangle" +
+			              (repairedThreeLayerTriangles == 1 ? "" : "s") + ")";
 		}
 	}
 
@@ -1875,10 +1914,16 @@ namespace
 			app.terrainOriginZ,
 			app.terrainAlignX,
 			app.terrainAlignY);
+		const int repairedThreeLayerTriangles = repairTerrainThreeLayerTriangles(app.terrain);
 		syncTerrainFields(app);
 		app.dirty = true;
 		updateWindowTitle(app);
 		app.status = app.terrainLockShape ? "Applied terrain size with preserved shape" : "Applied terrain size";
+		if (repairedThreeLayerTriangles > 0)
+		{
+			app.status += " (repaired " + std::to_string(repairedThreeLayerTriangles) + " three-layer triangle" +
+			              (repairedThreeLayerTriangles == 1 ? "" : "s") + ")";
+		}
 	}
 
 	void beginTerrainFieldEdit(AppState& app)
@@ -1925,7 +1970,7 @@ namespace
 			{
 				return;
 			}
-			UndoState state{ base, app.material, app.activeLayer };
+			UndoState state{ base, app.material, app.activeLayer, app.modelInstances, app.selectedModelInstance };
 			pushUndoState(app, std::move(state));
 			app.terrainFieldEditDirty = true;
 		}
@@ -1969,8 +2014,14 @@ namespace
 		app.terrainFieldEditDirty = false;
 		if (edited)
 		{
+			const int repairedThreeLayerTriangles = repairTerrainThreeLayerTriangles(app.terrain);
 			syncTerrainFields(app);
 			app.status = "Updated terrain grid";
+			if (repairedThreeLayerTriangles > 0)
+			{
+				app.status += " (repaired " + std::to_string(repairedThreeLayerTriangles) + " three-layer triangle" +
+				              (repairedThreeLayerTriangles == 1 ? "" : "s") + ")";
+			}
 		}
 	}
 
@@ -1980,10 +2031,16 @@ namespace
 		{
 			pushUndo(app);
 			fitTerrainToReference(app);
+			const int repairedThreeLayerTriangles = repairTerrainThreeLayerTriangles(app.terrain);
 			fitCamera(app);
 			app.dirty = true;
 			updateWindowTitle(app);
 			app.status = "Terrain fitted to reference ground bounds";
+			if (repairedThreeLayerTriangles > 0)
+			{
+				app.status += " (repaired " + std::to_string(repairedThreeLayerTriangles) + " three-layer triangle" +
+				              (repairedThreeLayerTriangles == 1 ? "" : "s") + ")";
+			}
 		}
 		else
 		{
@@ -2028,22 +2085,34 @@ namespace
 	{
 		pushUndo(app);
 		app.terrain.mirrorX(enlarge);
+		const int repairedThreeLayerTriangles = repairTerrainThreeLayerTriangles(app.terrain);
 		syncTerrainFields(app);
 		app.modifierPreviewDirty = true;
 		app.dirty = true;
 		updateWindowTitle(app);
 		app.status = enlarge ? "Mirrored terrain on X and enlarged" : "Mirrored terrain on X";
+		if (repairedThreeLayerTriangles > 0)
+		{
+			app.status += " (repaired " + std::to_string(repairedThreeLayerTriangles) + " three-layer triangle" +
+			              (repairedThreeLayerTriangles == 1 ? "" : "s") + ")";
+		}
 	}
 
 	void mirrorTerrainY(AppState& app, bool enlarge)
 	{
 		pushUndo(app);
 		app.terrain.mirrorY(enlarge);
+		const int repairedThreeLayerTriangles = repairTerrainThreeLayerTriangles(app.terrain);
 		syncTerrainFields(app);
 		app.modifierPreviewDirty = true;
 		app.dirty = true;
 		updateWindowTitle(app);
 		app.status = enlarge ? "Mirrored terrain on Y and enlarged" : "Mirrored terrain on Y";
+		if (repairedThreeLayerTriangles > 0)
+		{
+			app.status += " (repaired " + std::to_string(repairedThreeLayerTriangles) + " three-layer triangle" +
+			              (repairedThreeLayerTriangles == 1 ? "" : "s") + ")";
+		}
 	}
 
 	void clearExcludedTriangles(AppState& app)
@@ -2330,6 +2399,7 @@ namespace
 			app.status = "Posterize failed: " + error;
 			return;
 		}
+		const int repairedThreeLayerTriangles = repairTerrainThreeLayerTriangles(app.terrain);
 		app.activeLayer = std::clamp(app.activeLayer, 0, static_cast<int>(app.material.layers.size()) - 1);
 		app.modifierPreview = false;
 		app.previewTerrain = easygen::Terrain{};
@@ -2338,6 +2408,11 @@ namespace
 		app.dirty = true;
 		updateWindowTitle(app);
 		app.status = "Posterized terrain into " + std::to_string(app.posterizeLevels) + " height levels";
+		if (repairedThreeLayerTriangles > 0)
+		{
+			app.status += " (repaired " + std::to_string(repairedThreeLayerTriangles) + " three-layer triangle" +
+			              (repairedThreeLayerTriangles == 1 ? "" : "s") + ")";
+		}
 	}
 
 	std::string modelExportPath(const AppState& app, const std::string& path)
@@ -2387,6 +2462,7 @@ namespace
 		const double x = (app.terrain.minX() + app.terrain.maxX()) * 0.5;
 		const double y = (app.terrain.minY() + app.terrain.maxY()) * 0.5;
 		instance.origin = { x, y, app.terrain.heightAt(x, y) };
+		pushUndo(app);
 		app.modelInstances.push_back(instance);
 		app.selectedModelInstance = static_cast<int>(app.modelInstances.size()) - 1;
 		app.dirty = true;
@@ -2965,6 +3041,7 @@ namespace
 		easygen::Vec3 hit;
 		if (app.terrain.raycast(ray, hit))
 		{
+			pushUndo(app);
 			app.modelInstances[static_cast<std::size_t>(index)].origin = hit;
 			app.dirty = true;
 			updateWindowTitle(app);
@@ -2978,6 +3055,7 @@ namespace
 		{
 			return;
 		}
+		pushUndo(app);
 		app.modelInstances.erase(app.modelInstances.begin() + app.selectedModelInstance);
 		app.selectedModelInstance = std::min(app.selectedModelInstance, static_cast<int>(app.modelInstances.size()) - 1);
 		app.dirty = true;
@@ -3243,7 +3321,6 @@ namespace
 		glDepthFunc(GL_LEQUAL);
 
 		const easygen::Vec3 light = easygen::normalize(easygen::Vec3{ -0.35, -0.55, 0.75 });
-		const double        tile = std::max(1.0, static_cast<double>(app.textureScale));
 		bool                anyTexture = false;
 		for (const GLuint texture : app.layerTextures)
 		{
@@ -3260,6 +3337,13 @@ namespace
 				return 0;
 			}
 			return app.layerTextures[static_cast<std::size_t>(layer)];
+		};
+		auto tileFor = [&](int layer) -> double {
+			if (layer >= 0 && layer < static_cast<int>(app.material.layers.size()))
+			{
+				return std::max(1.0, static_cast<double>(app.material.layers[static_cast<std::size_t>(layer)].textureScale));
+			}
+			return std::max(1.0, static_cast<double>(app.material.referenceTextureScale));
 		};
 
 		auto layerColor = [&](int layer, float shade, float& red, float& green, float& blue) {
@@ -3295,7 +3379,7 @@ namespace
 		};
 
 		auto drawTexturedTriangle = [&](const easygen::Vec3& a, const easygen::Vec3& b, const easygen::Vec3& c, int la, int lb, int lc, float shade) {
-			auto drawPass = [&](GLuint texture, float alphaA, float alphaB, float alphaC, bool blend) {
+			auto drawPass = [&](GLuint texture, double tile, float alphaA, float alphaB, float alphaC, bool blend) {
 				glEnable(GL_TEXTURE_2D);
 				glBindTexture(GL_TEXTURE_2D, texture);
 				if (blend)
@@ -3325,7 +3409,7 @@ namespace
 			const GLuint tc = textureFor(lc);
 			if (la == lb && lb == lc && ta != 0)
 			{
-				drawPass(ta, 1.0f, 1.0f, 1.0f, false);
+				drawPass(ta, tileFor(la), 1.0f, 1.0f, 1.0f, false);
 				return;
 			}
 
@@ -3335,9 +3419,10 @@ namespace
 			const GLuint maxTexture = textureFor(maxLayer);
 			if (minLayer != maxLayer && minTexture != 0 && maxTexture != 0)
 			{
-				drawPass(minTexture, 1.0f, 1.0f, 1.0f, false);
+				drawPass(minTexture, tileFor(minLayer), 1.0f, 1.0f, 1.0f, false);
 				drawPass(
 					maxTexture,
+					tileFor(maxLayer),
 					la == maxLayer ? 1.0f : 0.0f,
 					lb == maxLayer ? 1.0f : 0.0f,
 					lc == maxLayer ? 1.0f : 0.0f,
@@ -3348,7 +3433,7 @@ namespace
 
 			if (ta != 0 && tb != 0 && tc != 0)
 			{
-				drawPass(ta, 1.0f, 1.0f, 1.0f, false);
+				drawPass(ta, tileFor(la), 1.0f, 1.0f, 1.0f, false);
 				return;
 			}
 
@@ -4356,6 +4441,7 @@ namespace
 			{
 				if (!app.planterStrokeActive)
 				{
+					pushUndo(app);
 					app.planterStrokeActive = true;
 					app.planterAccumulator = 0.0;
 				}
@@ -5735,21 +5821,42 @@ namespace
 				}
 			}
 			float origin[3] = { static_cast<float>(instance.origin.x), static_cast<float>(instance.origin.y), static_cast<float>(instance.origin.z) };
+			const easygen::Vec3 originBefore = instance.origin;
 			if (ImGui::InputFloat3("Origin", origin))
 			{
 				instance.origin = { origin[0], origin[1], origin[2] };
 				app.dirty = true;
 				updateWindowTitle(app);
 			}
+			if (ImGui::IsItemActivated())
+			{
+				UndoState state{ app.terrain, app.material, app.activeLayer, app.modelInstances, app.selectedModelInstance };
+				state.modelInstances[static_cast<std::size_t>(app.selectedModelInstance)].origin = originBefore;
+				pushUndoState(app, std::move(state));
+			}
+			const double yawBefore = instance.yaw;
 			if (ImGui::InputDouble("Yaw", &instance.yaw, 5.0, 45.0, "%.1f"))
 			{
 				app.dirty = true;
 				updateWindowTitle(app);
 			}
+			if (ImGui::IsItemActivated())
+			{
+				UndoState state{ app.terrain, app.material, app.activeLayer, app.modelInstances, app.selectedModelInstance };
+				state.modelInstances[static_cast<std::size_t>(app.selectedModelInstance)].yaw = yawBefore;
+				pushUndoState(app, std::move(state));
+			}
+			const double scaleBefore = instance.scale;
 			if (ImGui::InputDouble("Model scale", &instance.scale, 0.05, 0.5, "%.2f"))
 			{
 				app.dirty = true;
 				updateWindowTitle(app);
+			}
+			if (ImGui::IsItemActivated())
+			{
+				UndoState state{ app.terrain, app.material, app.activeLayer, app.modelInstances, app.selectedModelInstance };
+				state.modelInstances[static_cast<std::size_t>(app.selectedModelInstance)].scale = scaleBefore;
+				pushUndoState(app, std::move(state));
 			}
 			if (ImGui::Button("Place at View Center"))
 			{
@@ -5783,7 +5890,7 @@ namespace
 			}
 			if (ImGui::IsItemActivated())
 			{
-				UndoState state{ app.terrain, app.material, app.activeLayer };
+				UndoState state{ app.terrain, app.material, app.activeLayer, app.modelInstances, app.selectedModelInstance };
 				state.material.layers[static_cast<std::size_t>(i)].color = colorBefore;
 				pushUndoState(app, std::move(state));
 			}
@@ -5796,7 +5903,7 @@ namespace
 			}
 			if (ImGui::IsItemActivated())
 			{
-				UndoState state{ app.terrain, app.material, app.activeLayer };
+				UndoState state{ app.terrain, app.material, app.activeLayer, app.modelInstances, app.selectedModelInstance };
 				state.material.layers[static_cast<std::size_t>(i)].texture = textureBefore;
 				pushUndoState(app, std::move(state));
 			}
@@ -5804,6 +5911,30 @@ namespace
 			{
 				ImGui::SameLine();
 				ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "Missing");
+			}
+			const float scaleBefore = layer.textureScale;
+			ImGui::TextUnformatted("Scale");
+			ImGui::SameLine();
+			ImGui::SetNextItemWidth(std::max(60.0f, ImGui::GetContentRegionAvail().x - 56.0f));
+			if (ImGui::SliderFloat("##scale", &layer.textureScale, 8.0f, 16384.0f, "%.0f", ImGuiSliderFlags_Logarithmic))
+			{
+				layer.textureScale = std::clamp(layer.textureScale, 1.0f, 65536.0f);
+				app.dirty = true;
+				updateWindowTitle(app);
+			}
+			if (ImGui::IsItemActivated())
+			{
+				UndoState state{ app.terrain, app.material, app.activeLayer, app.modelInstances, app.selectedModelInstance };
+				state.material.layers[static_cast<std::size_t>(i)].textureScale = scaleBefore;
+				pushUndoState(app, std::move(state));
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Fit##scale"))
+			{
+				pushUndo(app);
+				layer.textureScale = static_cast<float>(std::max(1, layer.width));
+				app.dirty = true;
+				updateWindowTitle(app);
 			}
 			ImGui::PopID();
 		}
@@ -5814,6 +5945,7 @@ namespace
 			layer.name = "Layer " + std::to_string(app.material.layers.size());
 			layer.texture = "textures/terrain/terrain_" + std::to_string(app.material.layers.size());
 			layer.color = { 0.5f, 0.5f, 0.5f };
+			layer.textureScale = app.material.referenceTextureScale;
 			app.material.layers.push_back(layer);
 			app.activeLayer = static_cast<int>(app.material.layers.size()) - 1;
 			syncLayerBuffers(app);
@@ -5853,12 +5985,6 @@ namespace
 		if (ImGui::Button("Browse Textures..."))
 		{
 			openTextureBrowser(app);
-		}
-		ImGui::SliderFloat("Texture scale", &app.textureScale, 32.0f, 1024.0f, "%.0f");
-		ImGui::SameLine();
-		if (ImGui::Button("Fit Texture") && !app.material.layers.empty())
-		{
-			app.textureScale = static_cast<float>(std::max(1, app.material.layers.front().width));
 		}
 		int loadedTextures = 0;
 		for (const GLuint texture : app.layerTextures)

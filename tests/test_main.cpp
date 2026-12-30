@@ -501,6 +501,9 @@ namespace
 		project.material.layers[0].color = { 0.25f, 0.5f, 0.75f };
 		project.material.layers[1].name = "Rock";
 		project.material.layers[1].texture = "textures/test/rock";
+		project.material.layers[0].textureScale = 128.0f;
+		project.material.layers[1].textureScale = 512.0f;
+		project.material.referenceTextureScale = 320.0f;
 		project.settings.activeLayer = 1;
 		project.settings.referencePath = "maps/test.map";
 		project.settings.textureRoot = "C:/game";
@@ -524,6 +527,10 @@ namespace
 		check(loaded.terrain.layerAt(2, 2) == 1, "project alpha", __LINE__);
 		check(loaded.material.layers.size() == 2, "project material layers", __LINE__);
 		check(loaded.material.layers[1].texture == "textures/test/rock", "project texture", __LINE__);
+		check(std::fabs(loaded.material.layers[0].textureScale - 128.0f) < 1e-6, "project layer texture scale", __LINE__);
+		check(std::fabs(loaded.material.layers[1].textureScale - 512.0f) < 1e-6, "project layer texture scale 2", __LINE__);
+		check(std::fabs(loaded.material.referenceTextureScale - 320.0f) < 1e-6, "project reference texture scale", __LINE__);
+		check(std::fabs(loaded.settings.textureScale - 320.0f) < 1e-6, "project settings texture scale", __LINE__);
 		check(loaded.settings.activeLayer == 1, "project active layer", __LINE__);
 		check(loaded.settings.referencePath == "maps/test.map", "project reference", __LINE__);
 		check(std::fabs(loaded.settings.cameraYaw - 1.25) < 1e-6, "project camera", __LINE__);
@@ -658,6 +665,57 @@ namespace
 		check(easygen::posterizeTerrain(posterized, posterizedMaterial, 256, error), "posterize 256 layers", __LINE__);
 		check(posterizedMaterial.layers.size() == 256, "posterize 256 layer count", __LINE__);
 		check(posterized.layerAt(2, 2) == 255, "posterize 256 high", __LINE__);
+	}
+
+	void testThreeLayerTriangles()
+	{
+		easygen::Terrain terrain;
+		terrain.reset(1, 1, 0.0, 0.0, 64.0, 64.0, 0.0);
+		terrain.setLayer(0, 0, 0);
+		terrain.setLayer(1, 0, 0);
+		terrain.setLayer(1, 1, 1);
+		terrain.setLayer(0, 1, 0);
+
+		check(terrain.countThreeLayerTriangles() == 0, "three-layer count clean", __LINE__);
+		check(terrain.wouldCreateThreeLayerTriangle(1, 0, 2), "three-layer guard detects", __LINE__);
+		check(!terrain.wouldCreateThreeLayerTriangle(1, 0, 1), "three-layer guard allows", __LINE__);
+		terrain.paintLayer({ 64.0, 0.0, 0.0 }, 1.0, 2, 0.0);
+		check(terrain.layerAt(1, 0) == 0, "three-layer paint guard", __LINE__);
+		terrain.paintLayer({ 64.0, 0.0, 0.0 }, 1.0, 1, 0.0);
+		check(terrain.layerAt(1, 0) == 1, "three-layer paint allowed", __LINE__);
+		check(terrain.countThreeLayerTriangles() == 0, "three-layer paint result valid", __LINE__);
+
+		terrain.setLayer(0, 0, 0);
+		terrain.setLayer(1, 0, 1);
+		terrain.setLayer(1, 1, 2);
+		terrain.setLayer(0, 1, 0);
+		check(terrain.countThreeLayerTriangles() == 1, "three-layer count", __LINE__);
+		check(terrain.repairThreeLayerTriangles() > 0, "three-layer repair changed", __LINE__);
+		check(terrain.countThreeLayerTriangles() == 0, "three-layer repair clean", __LINE__);
+		check(terrain.layerAt(1, 1) == 1, "three-layer repair highest to median", __LINE__);
+
+		terrain.setLayer(0, 0, 0);
+		terrain.setLayer(1, 0, 0);
+		terrain.setLayer(1, 1, 1);
+		terrain.setLayer(0, 1, 0);
+		terrain.paintLayer({ 32.0, 32.0, 0.0 }, 100.0, 2, 0.0);
+		check(terrain.layerAt(0, 0) == 2 && terrain.layerAt(1, 0) == 2 &&
+		      terrain.layerAt(1, 1) == 2 && terrain.layerAt(0, 1) == 2,
+		      "three-layer batch paint", __LINE__);
+		check(terrain.countThreeLayerTriangles() == 0, "three-layer batch paint valid", __LINE__);
+
+		easygen::Terrain grid;
+		grid.reset(2, 2, 0.0, 0.0, 128.0, 128.0, 0.0);
+		for (int y = 0; y <= 2; ++y)
+		{
+			for (int x = 0; x <= 2; ++x)
+			{
+				grid.setLayer(x, y, x + y);
+			}
+		}
+		check(grid.countThreeLayerTriangles() > 0, "three-layer grid invalid", __LINE__);
+		grid.repairThreeLayerTriangles();
+		check(grid.countThreeLayerTriangles() == 0, "three-layer grid repaired", __LINE__);
 	}
 
 	void testModifiers()
@@ -800,6 +858,9 @@ namespace
 		material.layers.resize(2);
 		material.layers[0].texture = "textures/test/ground";
 		material.layers[1].texture = "textures/test/rock";
+		material.referenceTextureScale = 256.0f;
+		material.layers[0].textureScale = 128.0f;
+		material.layers[1].textureScale = 512.0f;
 
 		easygen::TerrainExportOptions options;
 		options.shaderBase = "test/terrain";
@@ -833,11 +894,15 @@ namespace
 		const std::string q3map2 = easygen::generateTerrainShader(terrain, material, "test/terrain", easygen::TerrainExportOptions::ShaderTemplate::Q3Map2);
 		check(q3map2.find("q3map_lightmapsamplesize") != std::string::npos, "q3map2 shader", __LINE__);
 		check(q3map2.find("textures/test/terrain.vertex") != std::string::npos, "q3map2 vertex shader", __LINE__);
+		check(q3map2.find("tcmod scale 2.000000 2.000000") != std::string::npos, "q3map2 per-layer scale", __LINE__);
+		check(q3map2.find("tcmod scale 0.500000 0.500000") != std::string::npos, "q3map2 per-layer scale 2", __LINE__);
 		const std::string wolfet = easygen::generateTerrainShader(terrain, material, "test/terrain", easygen::TerrainExportOptions::ShaderTemplate::WolfET);
 		check(wolfet.find("q3map_baseshader") != std::string::npos, "wolfet shader", __LINE__);
 		check(wolfet.find("textures/test/terrain_base") != std::string::npos, "wolfet base shader", __LINE__);
 		const std::string standard = easygen::generateTerrainShader(terrain, material, "test/terrain", easygen::TerrainExportOptions::ShaderTemplate::Standard);
 		check(standard.find("surfaceparm nolightmap") != std::string::npos, "standard shader", __LINE__);
+		check(standard.find("tcmod scale 1.000000 1.000000") != std::string::npos, "standard per-layer scale", __LINE__);
+		check(standard.find("tcmod scale 0.250000 0.250000") != std::string::npos, "standard per-layer scale 2", __LINE__);
 		const std::filesystem::path shaderRoot = std::filesystem::temp_directory_path() / "easygen-shader-override-test";
 		std::filesystem::remove_all(shaderRoot);
 		easygen::TerrainExportOptions overrideOptions = options;
@@ -1058,6 +1123,7 @@ int main()
 	testProject();
 	testProjectReferenceResolution();
 	testTerrainOperations();
+	testThreeLayerTriangles();
 	testModifiers();
 	testMdf();
 	testTerrainImport();

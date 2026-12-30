@@ -40,11 +40,16 @@ namespace easygen
 		std::array<float, 3>  color{ 0.5f, 0.5f, 0.5f };
 		int                   width = 256;
 		int                   height = 256;
+		// Texture tile size in world units. Larger values stretch the texture.
+		float                 textureScale = 256.0f;
 	};
 
 	struct TerrainMaterial
 	{
 		std::vector<TerrainLayer> layers;
+		// Reference scale used by the legacy global texture-scale control. Per-layer
+		// textureScale values are relative to this when shaders are exported.
+		float                     referenceTextureScale = 256.0f;
 	};
 
 	TerrainMaterial defaultTerrainMaterial();
@@ -73,6 +78,9 @@ namespace easygen
 		void   setBaseHeight(double height);
 		int    layerAt(int x, int y) const;
 		void   setLayer(int x, int y, int layer);
+		bool   wouldCreateThreeLayerTriangle(int x, int y, int layer) const;
+		int    countThreeLayerTriangles() const;
+		int    repairThreeLayerTriangles();
 		void   removeLayer(int layer);
 		void   paintLayer(const Vec3& hit, double radius, int layer, double softness = 0.0);
 		bool   raycast(const Ray& ray, Vec3& hit) const;
@@ -103,6 +111,7 @@ namespace easygen
 		void indexRange(double x, double y, double radius, int& x0, int& x1, int& y0, int& y1) const;
 		bool cellAt(double x, double y, int& cellX, int& cellY) const;
 		std::size_t cellIndex(int x, int y) const;
+		void triangleVertices(int x, int y, int triangle, int (&vx)[3], int (&vy)[3]) const;
 
 		int                 m_cellsX = 0;
 		int                 m_cellsY = 0;
