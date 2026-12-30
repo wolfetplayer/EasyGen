@@ -39,5 +39,6 @@ namespace easygen
 		Vec3                      maxBounds;
 
 		bool load(const std::string& path, std::string& error);
+		bool loadFromMemory(const std::vector<unsigned char>& data, const std::string& label, std::string& error);
 	};
 }

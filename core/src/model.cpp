@@ -65,14 +65,29 @@ namespace easygen
 		file.seekg(0, std::ios::beg);
 		std::vector<unsigned char> data(static_cast<std::size_t>(fileSize));
 		file.read(reinterpret_cast<char*>(data.data()), fileSize);
-		if (!file || data[0] != 'I' || data[1] != 'D' || data[2] != 'P' || data[3] != '3')
+		if (!file)
 		{
-			error = "not an MD3 model: " + path;
+			error = "failed to read model: " + path;
+			return false;
+		}
+		return loadFromMemory(data, path, error);
+	}
+
+	bool Md3Model::loadFromMemory(const std::vector<unsigned char>& data, const std::string& label, std::string& error)
+	{
+		if (data.size() < 108 || data.size() > 128 * 1024 * 1024)
+		{
+			error = "invalid model size: " + label;
+			return false;
+		}
+		if (data[0] != 'I' || data[1] != 'D' || data[2] != 'P' || data[3] != '3')
+		{
+			error = "not an MD3 model: " + label;
 			return false;
 		}
 		if (readI32(data, 4) != 15)
 		{
-			error = "unsupported MD3 version: " + path;
+			error = "unsupported MD3 version: " + label;
 			return false;
 		}
 
@@ -80,7 +95,7 @@ namespace easygen
 		const int surfaceOffset = readI32(data, 100);
 		if (numSurfaces < 0 || numSurfaces > 4096 || surfaceOffset < 0 || !inRange(data, static_cast<std::size_t>(surfaceOffset), 108))
 		{
-			error = "invalid MD3 header: " + path;
+			error = "invalid MD3 header: " + label;
 			return false;
 		}
 
@@ -93,7 +108,7 @@ namespace easygen
 		{
 			if (!inRange(data, offset, 108))
 			{
-				error = "truncated MD3 surface: " + path;
+				error = "truncated MD3 surface: " + label;
 				return false;
 			}
 			const std::string surfaceName = readName(data, offset + 4, 68);
@@ -110,7 +125,7 @@ namespace easygen
 			    triStart < 0 || headerSize < 108 || stStart < 0 || vertexStart < 0 || meshSize < 108 ||
 			    !inRange(data, offset, static_cast<std::size_t>(meshSize)))
 			{
-				error = "invalid MD3 surface header: " + path;
+				error = "invalid MD3 surface header: " + label;
 				return false;
 			}
 
@@ -123,13 +138,13 @@ namespace easygen
 			}
 			if (numTriangles > 0 && !inRange(data, offset + static_cast<std::size_t>(triStart), static_cast<std::size_t>(numTriangles) * 12))
 			{
-				error = "truncated MD3 triangles: " + path;
+				error = "truncated MD3 triangles: " + label;
 				return false;
 			}
 			if (numVertices > 0 && (!inRange(data, offset + static_cast<std::size_t>(stStart), static_cast<std::size_t>(numVertices) * 8) ||
 			                        !inRange(data, offset + static_cast<std::size_t>(vertexStart), static_cast<std::size_t>(numVertices) * 8)))
 			{
-				error = "truncated MD3 vertices: " + path;
+				error = "truncated MD3 vertices: " + label;
 				return false;
 			}
 

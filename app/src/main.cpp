@@ -8,6 +8,7 @@
 #include <GL/glu.h>
 #include <windows.h>
 #include <commdlg.h>
+#include <shlobj.h>
 
 #include <imgui.h>
 #include <imgui_impl_opengl2.h>
@@ -37,9 +38,12 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
+#include <random>
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -100,6 +104,21 @@ namespace
 		char                     filter[128]{};
 		std::vector<std::string> entries;
 		std::unordered_map<std::string, GLuint> thumbnails;
+		std::unordered_map<std::string, int> thumbnailLastUsed;
+		std::unordered_set<std::string> missingThumbnails;
+	};
+
+	struct ModelBrowserState
+	{
+		bool                     open = false;
+		bool                     openRequested = false;
+		bool                     scanRequested = false;
+		char                     filter[128]{};
+		std::vector<std::string> entries;
+		std::unordered_set<std::string> selected;
+		std::unordered_map<std::string, GLuint> thumbnails;
+		std::unordered_map<std::string, int> thumbnailLastUsed;
+		std::unordered_set<std::string> missingThumbnails;
 	};
 
 	enum BrushToolIndex
@@ -149,7 +168,7 @@ namespace
 		float                             brushSlopeMin = 0.0f;
 		float                             brushSlopeMax = 90.0f;
 		float                             brushTerraceStep = 32.0f;
-		float                             paintSoftness = 0.0f;
+		float                             paintSoftness = 0.35f;
 		float                             brushStabilizer = 0.0f;
 		int                               brushPresetIndex = 0;
 		easygen::Vec3                     lastBrushHit;
@@ -226,6 +245,7 @@ namespace
 		bool                              undoRepeatIsRedo = false;
 		bool                              openPreferences = false;
 		TextureBrowserState               textureBrowser;
+		ModelBrowserState                 modelBrowser;
 		int                               activeTool = 0;
 		bool                              openHelp = false;
 		bool                              openAbout = false;
@@ -246,7 +266,22 @@ namespace
 		std::vector<ModelInstance>        modelInstances;
 		std::vector<ReferenceModelInfo>   referenceModels;
 		int                               selectedModelInstance = -1;
+		bool                              planterMode = false;
+		std::vector<int>                  planterAssets;
+		int                               planterScaleMode = 0;
+		float                             planterScaleSingle = 1.0f;
+		float                             planterScaleMin = 0.8f;
+		float                             planterScaleMax = 1.3f;
+		bool                              planterRandomYaw = true;
+		float                             planterRadius = 256.0f;
+		float                             planterDensity = 6.0f;
+		float                             planterSpacing = 128.0f;
+		float                             planterMaxSlope = 45.0f;
+		double                            planterAccumulator = 0.0;
+		bool                              planterStrokeActive = false;
+		std::mt19937                      planterRng{ 1337u };
 		std::unordered_map<std::string, GLuint> modelTextures;
+		std::unordered_map<int, GLuint>   modelThumbnails;
 		bool                              exportInsertExisting = false;
 		bool                              exportSkybox = false;
 		bool                              exportIncludeModels = true;
@@ -274,6 +309,8 @@ namespace
 
 	int  addModelAsset(AppState& app, const std::string& path, std::string& error);
 	void loadReferenceModels(AppState& app);
+	bool planterAssetSelected(const AppState& app, int index);
+	void setPlanterAssetSelected(AppState& app, int index, bool selected);
 	bool openProjectAtPath(AppState& app, const std::string& path);
 	void clearTextureBrowserThumbnails(AppState& app);
 	void syncModifierToStack(AppState& app);
@@ -405,6 +442,24 @@ namespace
 			}
 		}
 		app.modelTextures.clear();
+		for (auto& entry : app.modelThumbnails)
+		{
+			if (entry.second != 0)
+			{
+				glDeleteTextures(1, &entry.second);
+			}
+		}
+		app.modelThumbnails.clear();
+		for (auto& entry : app.modelBrowser.thumbnails)
+		{
+			if (entry.second != 0)
+			{
+				glDeleteTextures(1, &entry.second);
+			}
+		}
+		app.modelBrowser.thumbnails.clear();
+		app.modelBrowser.thumbnailLastUsed.clear();
+		app.modelBrowser.missingThumbnails.clear();
 	}
 
 	void reloadTextures(AppState& app)
@@ -494,6 +549,16 @@ namespace
 			app.undoStack.erase(app.undoStack.begin());
 		}
 		app.redoStack.clear();
+	}
+
+	void applyTextureRoot(AppState& app, const std::string& root)
+	{
+		std::snprintf(app.textureRoot, sizeof(app.textureRoot), "%s", root.c_str());
+		reloadTextures(app);
+		app.textureBrowser.scanRequested = true;
+		app.modelBrowser.scanRequested = true;
+		app.dirty = true;
+		updateWindowTitle(app);
 	}
 
 	void pushUndo(AppState& app)
@@ -822,6 +887,58 @@ namespace
 		return {};
 	}
 
+	std::string browseFolderDialog(const char* title)
+	{
+		const HRESULT comResult = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+		char path[MAX_PATH]{};
+		BROWSEINFOA info{};
+		info.hwndOwner = GetActiveWindow();
+		info.lpszTitle = title;
+		info.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
+		PIDLIST_ABSOLUTE pidl = SHBrowseForFolderA(&info);
+		std::string result;
+		if (pidl != nullptr)
+		{
+			if (SHGetPathFromIDListA(pidl, path))
+			{
+				result = path;
+			}
+			CoTaskMemFree(pidl);
+		}
+		if (SUCCEEDED(comResult))
+		{
+			CoUninitialize();
+		}
+		return result;
+	}
+
+	bool textureRootEditor(AppState& app, const char* browseLabel)
+	{
+		const ImGuiStyle& style = ImGui::GetStyle();
+		const float labelWidth = ImGui::CalcTextSize("Texture root").x + style.ItemInnerSpacing.x;
+		const float buttonWidth = ImGui::CalcTextSize("Browse...").x + style.FramePadding.x * 2.0f;
+		const float inputWidth = std::max(
+			80.0f,
+			ImGui::GetContentRegionAvail().x - labelWidth - buttonWidth - style.ItemSpacing.x);
+		ImGui::SetNextItemWidth(inputWidth);
+		bool changed = ImGui::InputText("Texture root", app.textureRoot, sizeof(app.textureRoot));
+		if (changed)
+		{
+			applyTextureRoot(app, std::string(app.textureRoot));
+		}
+		ImGui::SameLine();
+		if (ImGui::Button(browseLabel))
+		{
+			const std::string root = browseFolderDialog("Select texture root");
+			if (!root.empty())
+			{
+				applyTextureRoot(app, root);
+				changed = true;
+			}
+		}
+		return changed;
+	}
+
 	std::string saveFileDialog(const char* title, const char* filter, const std::string& suggested, const char* extension)
 	{
 		char file[MAX_PATH]{};
@@ -1060,6 +1177,9 @@ namespace
 		app.customShaderText.clear();
 		app.modelAssets.clear();
 		app.modelInstances.clear();
+		app.planterAssets.clear();
+		app.planterStrokeActive = false;
+		app.planterAccumulator = 0.0;
 		app.referenceModels.clear();
 		app.selectedModelInstance = -1;
 		clearModelTextures(app);
@@ -1277,6 +1397,9 @@ namespace
 		app.selectedModifier = -1;
 		app.modelAssets.clear();
 		app.modelInstances.clear();
+		app.planterAssets.clear();
+		app.planterStrokeActive = false;
+		app.planterAccumulator = 0.0;
 		app.referenceModels.clear();
 		app.selectedModelInstance = -1;
 		clearModelTextures(app);
@@ -2053,6 +2176,15 @@ namespace
 			else if (key == "paintSoftness") app.paintSoftness = std::clamp(static_cast<float>(std::atof(value.c_str())), 0.0f, 1.0f);
 			else if (key == "brushStabilizer") app.brushStabilizer = std::clamp(static_cast<float>(std::atof(value.c_str())), 0.0f, 0.95f);
 			else if (key == "brushPreset") app.brushPresetIndex = std::clamp(std::atoi(value.c_str()), 0, 5);
+			else if (key == "planterScaleMode") app.planterScaleMode = std::clamp(std::atoi(value.c_str()), 0, 1);
+			else if (key == "planterScaleSingle") app.planterScaleSingle = std::clamp(static_cast<float>(std::atof(value.c_str())), 0.05f, 10.0f);
+			else if (key == "planterScaleMin") app.planterScaleMin = std::clamp(static_cast<float>(std::atof(value.c_str())), 0.05f, 10.0f);
+			else if (key == "planterScaleMax") app.planterScaleMax = std::clamp(static_cast<float>(std::atof(value.c_str())), 0.05f, 10.0f);
+			else if (key == "planterRandomYaw") app.planterRandomYaw = std::atoi(value.c_str()) != 0;
+			else if (key == "planterRadius") app.planterRadius = std::clamp(static_cast<float>(std::atof(value.c_str())), 32.0f, 4096.0f);
+			else if (key == "planterDensity") app.planterDensity = std::clamp(static_cast<float>(std::atof(value.c_str())), 1.0f, 100.0f);
+			else if (key == "planterSpacing") app.planterSpacing = std::clamp(static_cast<float>(std::atof(value.c_str())), 0.0f, 2048.0f);
+			else if (key == "planterMaxSlope") app.planterMaxSlope = std::clamp(static_cast<float>(std::atof(value.c_str())), 0.0f, 90.0f);
 		}
 		if (app.recentProjects.size() > 10)
 		{
@@ -2119,6 +2251,15 @@ namespace
 		file << "paintSoftness=" << app.paintSoftness << '\n';
 		file << "brushStabilizer=" << app.brushStabilizer << '\n';
 		file << "brushPreset=" << app.brushPresetIndex << '\n';
+		file << "planterScaleMode=" << app.planterScaleMode << '\n';
+		file << "planterScaleSingle=" << app.planterScaleSingle << '\n';
+		file << "planterScaleMin=" << app.planterScaleMin << '\n';
+		file << "planterScaleMax=" << app.planterScaleMax << '\n';
+		file << "planterRandomYaw=" << (app.planterRandomYaw ? 1 : 0) << '\n';
+		file << "planterRadius=" << app.planterRadius << '\n';
+		file << "planterDensity=" << app.planterDensity << '\n';
+		file << "planterSpacing=" << app.planterSpacing << '\n';
+		file << "planterMaxSlope=" << app.planterMaxSlope << '\n';
 	}
 
 	void applyTheme(AppState& app)
@@ -2270,7 +2411,11 @@ namespace
 			app.status = "Failed to load model: " + error;
 			return;
 		}
-		addModelInstance(app, assetIndex);
+		if (!app.planterMode)
+		{
+			addModelInstance(app, assetIndex);
+		}
+		setPlanterAssetSelected(app, assetIndex, true);
 		app.status = "Loaded model: " + app.modelAssets[static_cast<std::size_t>(assetIndex)].name;
 	}
 
@@ -2327,6 +2472,8 @@ namespace
 			}
 		}
 		app.textureBrowser.thumbnails.clear();
+		app.textureBrowser.thumbnailLastUsed.clear();
+		app.textureBrowser.missingThumbnails.clear();
 	}
 
 	GLuint textureBrowserThumbnail(AppState& app, const std::string& name)
@@ -2334,17 +2481,60 @@ namespace
 		const auto cached = app.textureBrowser.thumbnails.find(name);
 		if (cached != app.textureBrowser.thumbnails.end())
 		{
+			app.textureBrowser.thumbnailLastUsed[name] = ImGui::GetFrameCount();
 			return cached->second;
 		}
-		if (app.textureBrowser.thumbnails.size() >= 512)
+		if (app.textureBrowser.missingThumbnails.find(name) != app.textureBrowser.missingThumbnails.end())
 		{
 			return 0;
+		}
+		const int currentFrame = ImGui::GetFrameCount();
+		if (app.textureBrowser.thumbnails.size() >= 512)
+		{
+			auto oldest = app.textureBrowser.thumbnails.end();
+			int oldestFrame = std::numeric_limits<int>::max();
+			for (auto it = app.textureBrowser.thumbnails.begin(); it != app.textureBrowser.thumbnails.end(); ++it)
+			{
+				const auto used = app.textureBrowser.thumbnailLastUsed.find(it->first);
+				const int frame = used != app.textureBrowser.thumbnailLastUsed.end() ? used->second : 0;
+				if (frame < oldestFrame)
+				{
+					oldestFrame = frame;
+					oldest = it;
+				}
+			}
+			if (oldest == app.textureBrowser.thumbnails.end() || oldestFrame >= currentFrame)
+			{
+				return 0;
+			}
+			if (oldest->second != 0)
+			{
+				glDeleteTextures(1, &oldest->second);
+			}
+			app.textureBrowser.thumbnailLastUsed.erase(oldest->first);
+			app.textureBrowser.thumbnails.erase(oldest);
 		}
 		const auto image = app.textureLibrary.load(name);
 		if (!image)
 		{
-			app.textureBrowser.thumbnails.emplace(name, 0);
+			app.textureBrowser.missingThumbnails.insert(name);
 			return 0;
+		}
+		constexpr int thumbnailSize = 128;
+		std::vector<unsigned char> pixels(static_cast<std::size_t>(thumbnailSize) * static_cast<std::size_t>(thumbnailSize) * 4);
+		for (int y = 0; y < thumbnailSize; ++y)
+		{
+			const int sourceY = std::min(image->height - 1, y * image->height / thumbnailSize);
+			for (int x = 0; x < thumbnailSize; ++x)
+			{
+				const int sourceX = std::min(image->width - 1, x * image->width / thumbnailSize);
+				const std::size_t source = (static_cast<std::size_t>(sourceY) * static_cast<std::size_t>(image->width) + static_cast<std::size_t>(sourceX)) * 4;
+				const std::size_t target = (static_cast<std::size_t>(y) * static_cast<std::size_t>(thumbnailSize) + static_cast<std::size_t>(x)) * 4;
+				pixels[target + 0] = image->rgba[source + 0];
+				pixels[target + 1] = image->rgba[source + 1];
+				pixels[target + 2] = image->rgba[source + 2];
+				pixels[target + 3] = image->rgba[source + 3];
+			}
 		}
 		GLuint texture = 0;
 		glGenTextures(1, &texture);
@@ -2353,8 +2543,285 @@ namespace
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, image->width, image->height, 0, GL_RGBA, GL_UNSIGNED_BYTE, image->rgba.data());
+		glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, thumbnailSize, thumbnailSize, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+		glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 		app.textureBrowser.thumbnails.emplace(name, texture);
+		app.textureBrowser.thumbnailLastUsed[name] = currentFrame;
+		return texture;
+	}
+
+	std::vector<unsigned char> renderModelThumbnail(AppState& app, const easygen::Md3Model& model)
+	{
+		constexpr int size = 128;
+		std::vector<unsigned char> pixels(static_cast<std::size_t>(size) * static_cast<std::size_t>(size) * 4);
+		for (std::size_t i = 0; i < pixels.size(); i += 4)
+		{
+			pixels[i + 0] = 28;
+			pixels[i + 1] = 32;
+			pixels[i + 2] = 38;
+			pixels[i + 3] = 255;
+		}
+		if (model.surfaces.empty())
+		{
+			return {};
+		}
+		constexpr double pi = 3.14159265358979323846;
+		const double yaw = 35.0 * pi / 180.0;
+		const double pitch = 22.0 * pi / 180.0;
+		const double cy = std::cos(yaw);
+		const double sy = std::sin(yaw);
+		const double cp = std::cos(pitch);
+		const double sp = std::sin(pitch);
+		auto transform = [&](const easygen::Md3Vertex& vertex, double& x, double& y, double& z) {
+			const double x1 = vertex.x * cy - vertex.y * sy;
+			const double y1 = vertex.x * sy + vertex.y * cy;
+			const double z1 = vertex.z;
+			x = x1;
+			y = y1 * cp + z1 * sp;
+			z = -y1 * sp + z1 * cp;
+		};
+		double minX = std::numeric_limits<double>::max();
+		double maxX = std::numeric_limits<double>::lowest();
+		double minY = std::numeric_limits<double>::max();
+		double maxY = std::numeric_limits<double>::lowest();
+		bool anyVertex = false;
+		for (const easygen::Md3Surface& surface : model.surfaces)
+		{
+			for (const easygen::Md3Vertex& vertex : surface.vertices)
+			{
+				double x = 0.0;
+				double y = 0.0;
+				double z = 0.0;
+				transform(vertex, x, y, z);
+				minX = std::min(minX, x);
+				maxX = std::max(maxX, x);
+				minY = std::min(minY, y);
+				maxY = std::max(maxY, y);
+				anyVertex = true;
+			}
+		}
+		if (!anyVertex)
+		{
+			return {};
+		}
+		const double extent = std::max(maxX - minX, maxY - minY);
+		const double scale = extent > 1e-9 ? 0.82 * static_cast<double>(size) / extent : 1.0;
+		const double centerX = (minX + maxX) * 0.5;
+		const double centerY = (minY + maxY) * 0.5;
+		std::vector<float> depthBuffer(static_cast<std::size_t>(size) * static_cast<std::size_t>(size), -1.0e30f);
+		for (const easygen::Md3Surface& surface : model.surfaces)
+		{
+			const auto texture = app.textureLibrary.load(surface.shader);
+			for (const easygen::Md3Triangle& triangle : surface.triangles)
+			{
+				const int indices[3] = { triangle.a, triangle.b, triangle.c };
+				bool valid = true;
+				for (const int index : indices)
+				{
+					if (index < 0 || index >= static_cast<int>(surface.vertices.size()))
+					{
+						valid = false;
+					}
+				}
+				if (!valid)
+				{
+					continue;
+				}
+				const easygen::Md3Vertex* vertices[3] = {
+					&surface.vertices[static_cast<std::size_t>(indices[0])],
+					&surface.vertices[static_cast<std::size_t>(indices[1])],
+					&surface.vertices[static_cast<std::size_t>(indices[2])]
+				};
+				double px[3];
+				double py[3];
+				double pz[3];
+				double u[3];
+				double v[3];
+				for (int i = 0; i < 3; ++i)
+				{
+					double x = 0.0;
+					double y = 0.0;
+					double z = 0.0;
+					transform(*vertices[i], x, y, z);
+					px[i] = (x - centerX) * scale + static_cast<double>(size) * 0.5;
+					py[i] = static_cast<double>(size) * 0.5 - (y - centerY) * scale;
+					pz[i] = z;
+					u[i] = vertices[i]->s;
+					v[i] = vertices[i]->t;
+				}
+				const double ax = px[1] - px[0];
+				const double ay = py[1] - py[0];
+				const double az = pz[1] - pz[0];
+				const double bx = px[2] - px[0];
+				const double by = py[2] - py[0];
+				const double bz = pz[2] - pz[0];
+				double nx = ay * bz - az * by;
+				double ny = az * bx - ax * bz;
+				double nz = ax * by - ay * bx;
+				const double normalLength = std::sqrt(nx * nx + ny * ny + nz * nz);
+				if (normalLength < 1e-12)
+				{
+					continue;
+				}
+				nx /= normalLength;
+				ny /= normalLength;
+				nz /= normalLength;
+				const double shade = 0.45 + 0.55 * std::fabs(nx * -0.352 + ny * 0.553 + nz * 0.755);
+				const int minPixelX = std::max(0, static_cast<int>(std::floor(std::min({ px[0], px[1], px[2] }))));
+				const int maxPixelX = std::min(size - 1, static_cast<int>(std::ceil(std::max({ px[0], px[1], px[2] }))));
+				const int minPixelY = std::max(0, static_cast<int>(std::floor(std::min({ py[0], py[1], py[2] }))));
+				const int maxPixelY = std::min(size - 1, static_cast<int>(std::ceil(std::max({ py[0], py[1], py[2] }))));
+				const double denominator = (py[1] - py[2]) * (px[0] - px[2]) + (px[2] - px[1]) * (py[0] - py[2]);
+				if (std::fabs(denominator) < 1e-12)
+				{
+					continue;
+				}
+				for (int y = minPixelY; y <= maxPixelY; ++y)
+				{
+					for (int x = minPixelX; x <= maxPixelX; ++x)
+					{
+						const double sampleX = static_cast<double>(x) + 0.5;
+						const double sampleY = static_cast<double>(y) + 0.5;
+						const double w0 = ((py[1] - py[2]) * (sampleX - px[2]) + (px[2] - px[1]) * (sampleY - py[2])) / denominator;
+						const double w1 = ((py[2] - py[0]) * (sampleX - px[2]) + (px[0] - px[2]) * (sampleY - py[2])) / denominator;
+						const double w2 = 1.0 - w0 - w1;
+						if (w0 < -1e-6 || w1 < -1e-6 || w2 < -1e-6)
+						{
+							continue;
+						}
+						const double depth = w0 * pz[0] + w1 * pz[1] + w2 * pz[2];
+						const std::size_t pixelIndex = static_cast<std::size_t>(y) * static_cast<std::size_t>(size) + static_cast<std::size_t>(x);
+						if (depth <= depthBuffer[pixelIndex])
+						{
+							continue;
+						}
+						double red = 180.0;
+						double green = 180.0;
+						double blue = 180.0;
+						double alpha = 1.0;
+						if (texture && texture->width > 0 && texture->height > 0)
+						{
+							const double uu = std::clamp(w0 * u[0] + w1 * u[1] + w2 * u[2], 0.0, 1.0);
+							const double tt = std::clamp(w0 * v[0] + w1 * v[1] + w2 * v[2], 0.0, 1.0);
+							const double vv = 1.0 - tt;
+							const int tx = std::clamp(static_cast<int>(uu * static_cast<double>(texture->width)), 0, texture->width - 1);
+							const int ty = std::clamp(static_cast<int>(vv * static_cast<double>(texture->height)), 0, texture->height - 1);
+							const std::size_t textureIndex = (static_cast<std::size_t>(ty) * static_cast<std::size_t>(texture->width) + static_cast<std::size_t>(tx)) * 4;
+							red = texture->rgba[textureIndex + 0];
+							green = texture->rgba[textureIndex + 1];
+							blue = texture->rgba[textureIndex + 2];
+							alpha = static_cast<double>(texture->rgba[textureIndex + 3]) / 255.0;
+						}
+						if (alpha <= 0.01)
+						{
+							continue;
+						}
+						depthBuffer[pixelIndex] = static_cast<float>(depth);
+						const std::size_t outputIndex = pixelIndex * 4;
+						pixels[outputIndex + 0] = static_cast<unsigned char>(std::clamp(red * shade * alpha + pixels[outputIndex + 0] * (1.0 - alpha), 0.0, 255.0));
+						pixels[outputIndex + 1] = static_cast<unsigned char>(std::clamp(green * shade * alpha + pixels[outputIndex + 1] * (1.0 - alpha), 0.0, 255.0));
+						pixels[outputIndex + 2] = static_cast<unsigned char>(std::clamp(blue * shade * alpha + pixels[outputIndex + 2] * (1.0 - alpha), 0.0, 255.0));
+						pixels[outputIndex + 3] = 255;
+					}
+				}
+			}
+		}
+		return pixels;
+	}
+
+	GLuint uploadModelThumbnail(const std::vector<unsigned char>& pixels)
+	{
+		if (pixels.empty())
+		{
+			return 0;
+		}
+		constexpr int size = 128;
+		GLuint texture = 0;
+		glGenTextures(1, &texture);
+		glBindTexture(GL_TEXTURE_2D, texture);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, size, size, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+		glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+		return texture;
+	}
+
+	GLuint modelThumbnail(AppState& app, int assetIndex)
+	{
+		if (assetIndex < 0 || assetIndex >= static_cast<int>(app.modelAssets.size()))
+		{
+			return 0;
+		}
+		const auto cached = app.modelThumbnails.find(assetIndex);
+		if (cached != app.modelThumbnails.end())
+		{
+			return cached->second;
+		}
+		const easygen::Md3Model& model = app.modelAssets[static_cast<std::size_t>(assetIndex)].model;
+		const std::vector<unsigned char> pixels = renderModelThumbnail(app, model);
+		const GLuint texture = uploadModelThumbnail(pixels);
+		app.modelThumbnails.emplace(assetIndex, texture);
+		return texture;
+	}
+
+	GLuint modelBrowserThumbnail(AppState& app, const std::string& name)
+	{
+		const auto cached = app.modelBrowser.thumbnails.find(name);
+		if (cached != app.modelBrowser.thumbnails.end())
+		{
+			app.modelBrowser.thumbnailLastUsed[name] = ImGui::GetFrameCount();
+			return cached->second;
+		}
+		if (app.modelBrowser.missingThumbnails.find(name) != app.modelBrowser.missingThumbnails.end())
+		{
+			return 0;
+		}
+		const int currentFrame = ImGui::GetFrameCount();
+		if (app.modelBrowser.thumbnails.size() >= 256)
+		{
+			auto oldest = app.modelBrowser.thumbnails.end();
+			int oldestFrame = std::numeric_limits<int>::max();
+			for (auto it = app.modelBrowser.thumbnails.begin(); it != app.modelBrowser.thumbnails.end(); ++it)
+			{
+				const auto used = app.modelBrowser.thumbnailLastUsed.find(it->first);
+				const int frame = used != app.modelBrowser.thumbnailLastUsed.end() ? used->second : 0;
+				if (frame < oldestFrame)
+				{
+					oldestFrame = frame;
+					oldest = it;
+				}
+			}
+			if (oldest == app.modelBrowser.thumbnails.end() || oldestFrame >= currentFrame)
+			{
+				return 0;
+			}
+			if (oldest->second != 0)
+			{
+				glDeleteTextures(1, &oldest->second);
+			}
+			app.modelBrowser.thumbnailLastUsed.erase(oldest->first);
+			app.modelBrowser.thumbnails.erase(oldest);
+		}
+		std::vector<unsigned char> data;
+		if (!app.textureLibrary.loadModelData(name, data))
+		{
+			app.modelBrowser.missingThumbnails.insert(name);
+			return 0;
+		}
+		easygen::Md3Model model;
+		std::string error;
+		if (!model.loadFromMemory(data, name, error))
+		{
+			app.modelBrowser.missingThumbnails.insert(name);
+			return 0;
+		}
+		const GLuint texture = uploadModelThumbnail(renderModelThumbnail(app, model));
+		app.modelBrowser.thumbnails.emplace(name, texture);
+		app.modelBrowser.thumbnailLastUsed[name] = currentFrame;
 		return texture;
 	}
 
@@ -2385,6 +2852,109 @@ namespace
 		app.textureBrowser.scanRequested = true;
 	}
 
+	void clearModelBrowserThumbnails(AppState& app)
+	{
+		for (auto& entry : app.modelBrowser.thumbnails)
+		{
+			if (entry.second != 0)
+			{
+				glDeleteTextures(1, &entry.second);
+			}
+		}
+		app.modelBrowser.thumbnails.clear();
+		app.modelBrowser.thumbnailLastUsed.clear();
+		app.modelBrowser.missingThumbnails.clear();
+	}
+
+	void scanModels(AppState& app)
+	{
+		clearModelBrowserThumbnails(app);
+		app.modelBrowser.entries = app.textureLibrary.listModels();
+		app.modelBrowser.selected.clear();
+	}
+
+	void openModelBrowser(AppState& app)
+	{
+		app.modelBrowser.open = true;
+		app.modelBrowser.openRequested = true;
+		app.modelBrowser.scanRequested = true;
+	}
+
+	int loadModelFromBrowserEntry(AppState& app, const std::string& name, std::string& error, bool placeInstance)
+	{
+		const std::string exportPath = modelExportPath(app, name);
+		for (std::size_t i = 0; i < app.modelAssets.size(); ++i)
+		{
+			if (app.modelAssets[i].path == exportPath)
+			{
+				setPlanterAssetSelected(app, static_cast<int>(i), true);
+				if (placeInstance)
+				{
+					addModelInstance(app, static_cast<int>(i));
+				}
+				return static_cast<int>(i);
+			}
+		}
+		std::vector<unsigned char> data;
+		if (!app.textureLibrary.loadModelData(name, data))
+		{
+			error = "cannot read model: " + name;
+			return -1;
+		}
+		easygen::Md3Model model;
+		if (!model.loadFromMemory(data, name, error))
+		{
+			return -1;
+		}
+		ModelAsset asset;
+		asset.path = exportPath;
+		asset.name = std::filesystem::path(name).filename().string();
+		asset.model = std::move(model);
+		app.modelAssets.push_back(std::move(asset));
+		const int assetIndex = static_cast<int>(app.modelAssets.size()) - 1;
+		setPlanterAssetSelected(app, assetIndex, true);
+		if (placeInstance)
+		{
+			addModelInstance(app, assetIndex);
+		}
+		return assetIndex;
+	}
+
+	int loadSelectedModels(AppState& app)
+	{
+		int loaded = 0;
+		std::string lastError;
+		for (const std::string& name : app.modelBrowser.entries)
+		{
+			if (app.modelBrowser.selected.find(name) == app.modelBrowser.selected.end())
+			{
+				continue;
+			}
+			std::string error;
+			const bool placeInstance = !app.planterMode && loaded == 0;
+			if (loadModelFromBrowserEntry(app, name, error, placeInstance) >= 0)
+			{
+				++loaded;
+			}
+			else
+			{
+				lastError = error;
+			}
+		}
+		if (loaded > 0)
+		{
+			app.modelBrowser.selected.clear();
+			app.dirty = true;
+			updateWindowTitle(app);
+			app.status = "Loaded " + std::to_string(loaded) + " model" + (loaded == 1 ? "" : "s");
+		}
+		else if (!lastError.empty())
+		{
+			app.status = "Failed to load model: " + lastError;
+		}
+		return loaded;
+	}
+
 	void placeModelAtView(AppState& app, int index)
 	{
 		if (index < 0 || index >= static_cast<int>(app.modelInstances.size()))
@@ -2413,6 +2983,91 @@ namespace
 		app.dirty = true;
 		updateWindowTitle(app);
 		app.status = "Removed model";
+	}
+
+	bool planterAssetSelected(const AppState& app, int index)
+	{
+		return std::find(app.planterAssets.begin(), app.planterAssets.end(), index) != app.planterAssets.end();
+	}
+
+	void setPlanterAssetSelected(AppState& app, int index, bool selected)
+	{
+		const auto it = std::find(app.planterAssets.begin(), app.planterAssets.end(), index);
+		if (selected && it == app.planterAssets.end())
+		{
+			app.planterAssets.push_back(index);
+		}
+		else if (!selected && it != app.planterAssets.end())
+		{
+			app.planterAssets.erase(it);
+		}
+	}
+
+	double planterRandom(AppState& app)
+	{
+		return std::uniform_real_distribution<double>(0.0, 1.0)(app.planterRng);
+	}
+
+	bool tryPlantRandom(AppState& app, const easygen::Vec3& center)
+	{
+		if (app.planterAssets.empty() || !app.terrain.valid())
+		{
+			return false;
+		}
+		const double radius = std::max(1.0, static_cast<double>(app.planterRadius));
+		const double angle = planterRandom(app) * 6.28318530717958647692;
+		const double distance = radius * std::sqrt(planterRandom(app));
+		const double x = center.x + std::cos(angle) * distance;
+		const double y = center.y + std::sin(angle) * distance;
+		if (x < app.terrain.minX() || x > app.terrain.maxX() || y < app.terrain.minY() || y > app.terrain.maxY())
+		{
+			return false;
+		}
+		const double spacing = std::max(0.0, static_cast<double>(app.planterSpacing));
+		if (spacing > 0.0)
+		{
+			const double spacingSquared = spacing * spacing;
+			for (const ModelInstance& instance : app.modelInstances)
+			{
+				const double dx = instance.origin.x - x;
+				const double dy = instance.origin.y - y;
+				if (dx * dx + dy * dy < spacingSquared)
+				{
+					return false;
+				}
+			}
+		}
+		const double sample = std::max(16.0, std::max(app.terrain.cellWidth(), app.terrain.cellHeight()));
+		const double dx = app.terrain.heightAt(x + sample, y) - app.terrain.heightAt(x - sample, y);
+		const double dy = app.terrain.heightAt(x, y + sample) - app.terrain.heightAt(x, y - sample);
+		const double slope = std::atan(std::sqrt(dx * dx + dy * dy) / (2.0 * sample)) * 180.0 / 3.14159265358979323846;
+		if (slope > static_cast<double>(app.planterMaxSlope))
+		{
+			return false;
+		}
+		const int assetCount = static_cast<int>(app.planterAssets.size());
+		const int assetChoice = std::min(assetCount - 1, static_cast<int>(planterRandom(app) * static_cast<double>(assetCount)));
+		const int assetIndex = app.planterAssets[static_cast<std::size_t>(assetChoice)];
+		if (assetIndex < 0 || assetIndex >= static_cast<int>(app.modelAssets.size()))
+		{
+			return false;
+		}
+		const easygen::Md3Model& model = app.modelAssets[static_cast<std::size_t>(assetIndex)].model;
+		double scale = static_cast<double>(app.planterScaleSingle);
+		if (app.planterScaleMode == 1)
+		{
+			const double low = std::min(static_cast<double>(app.planterScaleMin), static_cast<double>(app.planterScaleMax));
+			const double high = std::max(static_cast<double>(app.planterScaleMin), static_cast<double>(app.planterScaleMax));
+			scale = low + (high - low) * planterRandom(app);
+		}
+		scale = std::max(0.01, scale);
+		ModelInstance instance;
+		instance.assetIndex = assetIndex;
+		instance.origin = { x, y, app.terrain.heightAt(x, y) - model.minBounds.z * scale };
+		instance.yaw = app.planterRandomYaw ? planterRandom(app) * 360.0 : 0.0;
+		instance.scale = scale;
+		app.modelInstances.push_back(instance);
+		return true;
 	}
 
 	void updateModifierPreview(AppState& app)
@@ -2583,6 +3238,9 @@ namespace
 		{
 			return;
 		}
+		GLint previousDepthFunc = GL_LESS;
+		glGetIntegerv(GL_DEPTH_FUNC, &previousDepthFunc);
+		glDepthFunc(GL_LEQUAL);
 
 		const easygen::Vec3 light = easygen::normalize(easygen::Vec3{ -0.35, -0.55, 0.75 });
 		const double        tile = std::max(1.0, static_cast<double>(app.textureScale));
@@ -2854,6 +3512,7 @@ namespace
 		glDisable(GL_TEXTURE_2D);
 		glShadeModel(GL_FLAT);
 		glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+		glDepthFunc(static_cast<GLenum>(previousDepthFunc));
 	}
 
 	void drawReference(const AppState& app)
@@ -3364,6 +4023,30 @@ namespace
 		glColor3f(1.0f, 1.0f, 1.0f);
 	}
 
+	void drawPlanterBrush(const AppState& app)
+	{
+		if (app.activeTool != 6 || !app.planterMode || !app.cursorTerrainValid || !app.terrain.valid())
+		{
+			return;
+		}
+		glDisable(GL_TEXTURE_2D);
+		glDisable(GL_BLEND);
+		glColor3f(0.35f, 0.9f, 0.45f);
+		glLineWidth(2.0f);
+		constexpr int segments = 64;
+		glBegin(GL_LINE_LOOP);
+		for (int i = 0; i < segments; ++i)
+		{
+			const double angle = static_cast<double>(i) / static_cast<double>(segments) * 6.28318530717958647692;
+			const double x = app.cursorTerrainHit.x + std::cos(angle) * app.planterRadius;
+			const double y = app.cursorTerrainHit.y + std::sin(angle) * app.planterRadius;
+			glVertex3d(x, y, app.terrain.heightAt(x, y) + 2.0);
+		}
+		glEnd();
+		glLineWidth(1.0f);
+		glColor3f(1.0f, 1.0f, 1.0f);
+	}
+
 	void renderScene(AppState& app, int width, int height)
 	{
 		if (width <= 0 || height <= 0)
@@ -3413,6 +4096,7 @@ namespace
 		drawTerrainFrames(app, terrain);
 		drawBrushCursor(app);
 		drawModifierBrush(app, terrain);
+		drawPlanterBrush(app);
 		drawAxes(app);
 	}
 
@@ -3664,11 +4348,39 @@ namespace
 				}
 			}
 		}
+		if (io.MouseDown[0] && !io.MouseDown[1] && !io.MouseDown[2] && app.activeTool == 6 && app.planterMode && app.terrain.valid())
+		{
+			easygen::Ray ray;
+			easygen::Vec3 hit;
+			if (computeRay(app, io, ray) && app.terrain.raycast(ray, hit))
+			{
+				if (!app.planterStrokeActive)
+				{
+					app.planterStrokeActive = true;
+					app.planterAccumulator = 0.0;
+				}
+				app.planterAccumulator += dt * static_cast<double>(app.planterDensity);
+				const int attempts = std::min(8, static_cast<int>(app.planterAccumulator));
+				app.planterAccumulator -= static_cast<double>(attempts);
+				bool planted = false;
+				for (int i = 0; i < attempts; ++i)
+				{
+					planted = tryPlantRandom(app, hit) || planted;
+				}
+				if (planted)
+				{
+					app.dirty = true;
+					updateWindowTitle(app);
+				}
+			}
+		}
 		if (!io.MouseDown[0])
 		{
 			app.strokeActive = false;
 			app.hasLastBrushHit = false;
 			app.hasBrushSmoothHit = false;
+			app.planterStrokeActive = false;
+			app.planterAccumulator = 0.0;
 		}
 	}
 
@@ -4128,11 +4840,9 @@ namespace
 				applyUiScale(app);
 				savePreferences(app);
 			}
-			if (ImGui::InputText("Texture root", app.textureRoot, sizeof(app.textureRoot)))
+			if (textureRootEditor(app, "Browse...##texture-root-prefs"))
 			{
 				projectSettingsChanged = true;
-				reloadTextures(app);
-				app.textureBrowser.scanRequested = true;
 			}
 			projectSettingsChanged |= ImGui::InputText("Material root", app.materialOutputRoot, sizeof(app.materialOutputRoot));
 			projectSettingsChanged |= ImGui::SliderFloat("Fly speed", &app.flySpeed, 100.0f, 4000.0f, "%.0f");
@@ -4254,17 +4964,20 @@ namespace
 						continue;
 					}
 					ImGui::PushID(i);
-					const GLuint thumbnail = textureBrowserThumbnail(app, entry);
+					const float thumbnailExtent = 64.0f * browserScale;
+					const GLuint thumbnail = ImGui::IsRectVisible(ImVec2(thumbnailExtent, thumbnailExtent))
+						? textureBrowserThumbnail(app, entry)
+						: 0;
 					if (thumbnail != 0)
 					{
-						ImGui::Image(static_cast<ImTextureID>(thumbnail), ImVec2(64.0f * browserScale, 64.0f * browserScale), ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
+						ImGui::Image(static_cast<ImTextureID>(thumbnail), ImVec2(thumbnailExtent, thumbnailExtent), ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
 					}
 					else
 					{
-						ImGui::Dummy(ImVec2(64.0f * browserScale, 64.0f * browserScale));
+						ImGui::Dummy(ImVec2(thumbnailExtent, thumbnailExtent));
 					}
 					ImGui::SameLine();
-					if (ImGui::Selectable(entry.c_str(), false, 0, ImVec2(0.0f, 64.0f * browserScale)))
+					if (ImGui::Selectable(entry.c_str(), false, 0, ImVec2(0.0f, thumbnailExtent)))
 					{
 						assignTextureToActiveLayer(app, entry);
 						app.textureBrowser.open = false;
@@ -4288,6 +5001,93 @@ namespace
 			if (ImGui::Button("Close"))
 			{
 				app.textureBrowser.open = false;
+				ImGui::CloseCurrentPopup();
+			}
+			ImGui::EndPopup();
+		}
+
+		if (app.modelBrowser.openRequested)
+		{
+			ImGui::OpenPopup("Model Browser");
+			app.modelBrowser.openRequested = false;
+		}
+		if (app.modelBrowser.scanRequested)
+		{
+			scanModels(app);
+			app.modelBrowser.scanRequested = false;
+		}
+		if (ImGui::BeginPopupModal("Model Browser", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+		{
+			const float browserScale = std::clamp(app.uiScale, 0.75f, 2.0f);
+			ImGui::InputText("Filter", app.modelBrowser.filter, sizeof(app.modelBrowser.filter));
+			ImGui::Text("%zu models", app.modelBrowser.entries.size());
+			ImGui::TextDisabled("Texture root: %s", app.textureRoot[0] != '\0' ? app.textureRoot : "(not set)");
+			if (app.modelBrowser.entries.empty())
+			{
+				ImGui::TextWrapped("No MD3 models found. Set Texture root to the game folder containing .pk3 files (for example etmain or baseq3), or its textures folder.");
+			}
+			const std::string filter = lowerString(app.modelBrowser.filter);
+			if (ImGui::BeginChild("##model-browser-list", ImVec2(560.0f * browserScale, 420.0f * browserScale), true))
+			{
+				for (int i = 0; i < static_cast<int>(app.modelBrowser.entries.size()); ++i)
+				{
+					const std::string& entry = app.modelBrowser.entries[static_cast<std::size_t>(i)];
+					if (!filter.empty() && lowerString(entry).find(filter) == std::string::npos)
+					{
+						continue;
+					}
+					ImGui::PushID(i);
+					const float rowStartY = ImGui::GetCursorPosY();
+					const float thumbnailExtent = 64.0f * browserScale;
+					const GLuint thumbnail = ImGui::IsRectVisible(ImVec2(thumbnailExtent, thumbnailExtent))
+						? modelBrowserThumbnail(app, entry)
+						: 0;
+					if (thumbnail != 0)
+					{
+						ImGui::Image(static_cast<ImTextureID>(thumbnail), ImVec2(thumbnailExtent, thumbnailExtent), ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
+					}
+					else
+					{
+						ImGui::Dummy(ImVec2(thumbnailExtent, thumbnailExtent));
+					}
+					ImGui::SameLine();
+					ImGui::SetCursorPosY(rowStartY + (thumbnailExtent - ImGui::GetFrameHeight()) * 0.5f);
+					bool selected = app.modelBrowser.selected.find(entry) != app.modelBrowser.selected.end();
+					if (ImGui::Checkbox(entry.c_str(), &selected))
+					{
+						if (selected)
+						{
+							app.modelBrowser.selected.insert(entry);
+						}
+						else
+						{
+							app.modelBrowser.selected.erase(entry);
+						}
+					}
+					ImGui::PopID();
+				}
+			}
+			ImGui::EndChild();
+			ImGui::Text("%zu selected", app.modelBrowser.selected.size());
+			ImGui::BeginDisabled(app.modelBrowser.selected.empty());
+			if (ImGui::Button("Load Selected"))
+			{
+				if (loadSelectedModels(app) > 0)
+				{
+					app.modelBrowser.open = false;
+					ImGui::CloseCurrentPopup();
+				}
+			}
+			ImGui::EndDisabled();
+			ImGui::SameLine();
+			if (ImGui::Button("Rescan"))
+			{
+				app.modelBrowser.scanRequested = true;
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Close"))
+			{
+				app.modelBrowser.open = false;
 				ImGui::CloseCurrentPopup();
 			}
 			ImGui::EndPopup();
@@ -4830,8 +5630,81 @@ namespace
 		ImGui::SeparatorText("Models");
 		if (ImGui::Button("Load Model..."))
 		{
+			openModelBrowser(app);
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Load Model File..."))
+		{
 			loadModelInteractive(app);
 		}
+		ImGui::TextDisabled("Asset root: %s", app.textureRoot[0] != '\0' ? app.textureRoot : "(not set)");
+		ImGui::SeparatorText("Tree Planter");
+		ImGui::Checkbox("Enable planter brush", &app.planterMode);
+		if (app.modelAssets.empty())
+		{
+			ImGui::TextWrapped("Load MD3 models, then select them below to plant.");
+		}
+		else
+		{
+			if (ImGui::Button("Select All"))
+			{
+				for (int i = 0; i < static_cast<int>(app.modelAssets.size()); ++i)
+				{
+					setPlanterAssetSelected(app, i, true);
+				}
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Clear Selection"))
+			{
+				app.planterAssets.clear();
+			}
+			if (ImGui::BeginChild("##planter-models", ImVec2(0.0f, 160.0f * uiScale), true))
+			{
+				for (int i = 0; i < static_cast<int>(app.modelAssets.size()); ++i)
+				{
+					ImGui::PushID(i);
+					const float rowStartY = ImGui::GetCursorPosY();
+					const float thumbnailExtent = 48.0f * uiScale;
+					const GLuint thumbnail = ImGui::IsRectVisible(ImVec2(thumbnailExtent, thumbnailExtent))
+						? modelThumbnail(app, i)
+						: 0;
+					if (thumbnail != 0)
+					{
+						ImGui::Image(static_cast<ImTextureID>(thumbnail), ImVec2(thumbnailExtent, thumbnailExtent), ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
+					}
+					else
+					{
+						ImGui::Dummy(ImVec2(thumbnailExtent, thumbnailExtent));
+					}
+					ImGui::SameLine();
+					ImGui::SetCursorPosY(rowStartY + (thumbnailExtent - ImGui::GetFrameHeight()) * 0.5f);
+					bool selected = planterAssetSelected(app, i);
+					if (ImGui::Checkbox(app.modelAssets[static_cast<std::size_t>(i)].name.c_str(), &selected))
+					{
+						setPlanterAssetSelected(app, i, selected);
+					}
+					ImGui::PopID();
+				}
+			}
+			ImGui::EndChild();
+		}
+		ImGui::SliderFloat("Plant radius", &app.planterRadius, 32.0f, 2048.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
+		ImGui::SliderFloat("Spacing", &app.planterSpacing, 0.0f, 512.0f, "%.0f");
+		ImGui::SliderFloat("Density", &app.planterDensity, 1.0f, 50.0f, "%.0f/s");
+		ImGui::SliderFloat("Max slope", &app.planterMaxSlope, 0.0f, 90.0f, "%.0f deg");
+		ImGui::Checkbox("Random yaw", &app.planterRandomYaw);
+		ImGui::Combo("Scale mode", &app.planterScaleMode, "Single\0Range\0");
+		if (app.planterScaleMode == 0)
+		{
+			ImGui::SliderFloat("Scale", &app.planterScaleSingle, 0.1f, 5.0f, "%.2f");
+		}
+		else
+		{
+			ImGui::SliderFloat("Min scale", &app.planterScaleMin, 0.1f, 5.0f, "%.2f");
+			ImGui::SliderFloat("Max scale", &app.planterScaleMax, 0.1f, 5.0f, "%.2f");
+		}
+		ImGui::TextDisabled("Model bases snap to terrain; steep slopes are skipped.");
+		ImGui::SeparatorText("Placed Models");
 		if (!app.modelInstances.empty())
 		{
 			if (ImGui::BeginChild("##model-instances", ImVec2(0.0f, 110.0f * uiScale), true))
@@ -4853,6 +5726,14 @@ namespace
 		if (app.selectedModelInstance >= 0 && app.selectedModelInstance < static_cast<int>(app.modelInstances.size()))
 		{
 			ModelInstance& instance = app.modelInstances[static_cast<std::size_t>(app.selectedModelInstance)];
+			if (instance.assetIndex >= 0 && instance.assetIndex < static_cast<int>(app.modelAssets.size()))
+			{
+				const GLuint thumbnail = modelThumbnail(app, instance.assetIndex);
+				if (thumbnail != 0)
+				{
+					ImGui::Image(static_cast<ImTextureID>(thumbnail), ImVec2(128.0f * uiScale, 128.0f * uiScale), ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
+				}
+			}
 			float origin[3] = { static_cast<float>(instance.origin.x), static_cast<float>(instance.origin.y), static_cast<float>(instance.origin.z) };
 			if (ImGui::InputFloat3("Origin", origin))
 			{
@@ -4963,13 +5844,7 @@ namespace
 		{
 			ImGui::TextWrapped("More than 8 layers generate many shader combinations; export may take longer.");
 		}
-		if (ImGui::InputText("Texture root", app.textureRoot, sizeof(app.textureRoot)))
-		{
-			app.dirty = true;
-			reloadTextures(app);
-			app.textureBrowser.scanRequested = true;
-			updateWindowTitle(app);
-		}
+		textureRootEditor(app, "Browse...##texture-root");
 		if (ImGui::Button("Reload Textures"))
 		{
 			reloadTextures(app);

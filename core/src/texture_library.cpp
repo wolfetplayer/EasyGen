@@ -50,10 +50,6 @@ namespace easygen
 		{
 			std::string result = lower(name);
 			std::replace(result.begin(), result.end(), '\\', '/');
-			if (result.rfind("textures/", 0) != 0)
-			{
-				result = "textures/" + result;
-			}
 			return result;
 		}
 
@@ -90,27 +86,67 @@ namespace easygen
 	void TextureLibrary::addSearchRoot(const std::filesystem::path& root)
 	{
 		std::error_code code;
+		auto addArchives = [&](const std::filesystem::path& directory) {
+			std::error_code directoryCode;
+			for (const auto& entry : std::filesystem::directory_iterator(directory, directoryCode))
+			{
+				if (!entry.is_regular_file())
+				{
+					continue;
+				}
+				if (lower(entry.path().extension().string()) != ".pk3")
+				{
+					continue;
+				}
+				ZipArchive archive;
+				if (!readArchive(entry.path(), archive))
+				{
+					continue;
+				}
+				bool duplicate = false;
+				for (const ZipArchive& existing : m_archives)
+				{
+					if (existing.path.lexically_normal() == archive.path.lexically_normal())
+					{
+						duplicate = true;
+						break;
+					}
+				}
+				if (!duplicate)
+				{
+					m_archives.push_back(std::move(archive));
+				}
+			}
+		};
+		if (std::filesystem::is_regular_file(root, code))
+		{
+			if (lower(root.extension().string()) == ".pk3")
+			{
+				ZipArchive archive;
+				if (readArchive(root, archive))
+				{
+					m_archives.push_back(std::move(archive));
+				}
+			}
+			return;
+		}
 		if (!std::filesystem::is_directory(root, code))
 		{
 			return;
 		}
 		m_roots.push_back(root);
+		addArchives(root);
 		for (const auto& entry : std::filesystem::directory_iterator(root, code))
 		{
-			if (!entry.is_regular_file())
+			if (entry.is_directory())
 			{
-				continue;
+				addArchives(entry.path());
 			}
-			const std::string extension = lower(entry.path().extension().string());
-			if (extension != ".pk3")
-			{
-				continue;
-			}
-			ZipArchive archive;
-			if (readArchive(entry.path(), archive))
-			{
-				m_archives.push_back(std::move(archive));
-			}
+		}
+		const std::string folderName = lower(root.filename().string());
+		if ((folderName == "textures" || folderName == "models") && root.has_parent_path())
+		{
+			addArchives(root.parent_path());
 		}
 	}
 
@@ -120,7 +156,15 @@ namespace easygen
 		for (const auto& root : m_roots)
 		{
 			std::error_code code;
-			for (auto it = std::filesystem::recursive_directory_iterator(root, std::filesystem::directory_options::skip_permission_denied, code);
+			std::filesystem::path scanRoot = root;
+			std::string prefix;
+			const std::filesystem::path texturesDir = root / "textures";
+			if (std::filesystem::is_directory(texturesDir, code))
+			{
+				scanRoot = texturesDir;
+				prefix = "textures/";
+			}
+			for (auto it = std::filesystem::recursive_directory_iterator(scanRoot, std::filesystem::directory_options::skip_permission_denied, code);
 			     !code && it != std::filesystem::recursive_directory_iterator();
 			     it.increment(code))
 			{
@@ -134,12 +178,12 @@ namespace easygen
 					continue;
 				}
 				std::error_code relativeCode;
-				const std::filesystem::path relative = std::filesystem::relative(it->path(), root, relativeCode);
+				const std::filesystem::path relative = std::filesystem::relative(it->path(), scanRoot, relativeCode);
 				if (relativeCode || relative.empty())
 				{
 					continue;
 				}
-				std::string name = relative.generic_string();
+				std::string name = prefix + relative.generic_string();
 				const std::size_t dot = name.find_last_of('.');
 				if (dot != std::string::npos)
 				{
@@ -152,6 +196,10 @@ namespace easygen
 		{
 			for (const auto& entry : archive.entries)
 			{
+				if (entry.first.rfind("textures/", 0) != 0)
+				{
+					continue;
+				}
 				if (!isImageExtension(lower(std::filesystem::path(entry.first).extension().string())))
 				{
 					continue;
@@ -168,6 +216,110 @@ namespace easygen
 		std::vector<std::string> result(names.begin(), names.end());
 		std::sort(result.begin(), result.end());
 		return result;
+	}
+
+	std::vector<std::string> TextureLibrary::listModels() const
+	{
+		std::unordered_set<std::string> names;
+		for (const auto& root : m_roots)
+		{
+			std::error_code code;
+			std::filesystem::path scanRoot = root;
+			std::string prefix;
+			std::filesystem::path modelsDir = root / "models";
+			if (!std::filesystem::is_directory(modelsDir, code) && lower(root.filename().string()) == "textures" && root.has_parent_path())
+			{
+				modelsDir = root.parent_path() / "models";
+			}
+			if (std::filesystem::is_directory(modelsDir, code))
+			{
+				scanRoot = modelsDir;
+				prefix = "models/";
+			}
+			else if (lower(root.filename().string()) == "models")
+			{
+				scanRoot = root;
+				prefix.clear();
+			}
+			for (auto it = std::filesystem::recursive_directory_iterator(scanRoot, std::filesystem::directory_options::skip_permission_denied, code);
+			     !code && it != std::filesystem::recursive_directory_iterator();
+			     it.increment(code))
+			{
+				std::error_code fileCode;
+				if (!it->is_regular_file(fileCode))
+				{
+					continue;
+				}
+				if (lower(it->path().extension().string()) != ".md3")
+				{
+					continue;
+				}
+				std::error_code relativeCode;
+				const std::filesystem::path relative = std::filesystem::relative(it->path(), scanRoot, relativeCode);
+				if (relativeCode || relative.empty())
+				{
+					continue;
+				}
+				names.insert(prefix + relative.generic_string());
+			}
+		}
+		for (const auto& archive : m_archives)
+		{
+			for (const auto& entry : archive.entries)
+			{
+				if (lower(std::filesystem::path(entry.first).extension().string()) == ".md3")
+				{
+					names.insert(entry.first);
+				}
+			}
+		}
+		std::vector<std::string> result(names.begin(), names.end());
+		std::sort(result.begin(), result.end());
+		return result;
+	}
+
+	bool TextureLibrary::loadModelData(const std::string& name, std::vector<unsigned char>& data)
+	{
+		if (name.empty())
+		{
+			return false;
+		}
+		const std::string normalized = normalizeName(name);
+		std::vector<std::string> bases;
+		if (normalized.rfind("models/", 0) == 0)
+		{
+			bases.push_back(normalized);
+			bases.push_back(normalized.substr(7));
+		}
+		else
+		{
+			bases.push_back(normalized);
+			bases.push_back("models/" + normalized);
+		}
+		for (const std::string& base : bases)
+		{
+			for (const auto& root : m_roots)
+			{
+				if (readFile(root / base, data))
+				{
+					return true;
+				}
+				if (lower(root.filename().string()) == "textures" && root.has_parent_path() &&
+				    readFile(root.parent_path() / base, data))
+				{
+					return true;
+				}
+			}
+			for (const auto& archive : m_archives)
+			{
+				const auto entry = archive.entries.find(base);
+				if (entry != archive.entries.end() && readEntry(archive, entry->second, data))
+				{
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	bool TextureLibrary::readArchive(const std::filesystem::path& path, ZipArchive& archive)
@@ -336,16 +488,35 @@ namespace easygen
 			return cached->second;
 		}
 
-		std::vector<std::string> candidates;
-		if (hasExtension(normalized))
+		std::vector<std::string> bases;
+		if (normalized.rfind("textures/", 0) == 0)
 		{
-			candidates.push_back(normalized);
+			bases.push_back(normalized);
+			bases.push_back(normalized.substr(9));
+		}
+		else if (normalized.rfind("models/", 0) == 0)
+		{
+			bases.push_back(normalized);
+			bases.push_back("textures/" + normalized);
 		}
 		else
 		{
-			for (const char* extension : { ".tga", ".jpg", ".jpeg", ".png" })
+			bases.push_back("textures/" + normalized);
+			bases.push_back(normalized);
+		}
+		std::vector<std::string> candidates;
+		for (const std::string& base : bases)
+		{
+			if (hasExtension(base))
 			{
-				candidates.push_back(normalized + extension);
+				candidates.push_back(base);
+			}
+			else
+			{
+				for (const char* extension : { ".tga", ".jpg", ".jpeg", ".png" })
+				{
+					candidates.push_back(base + extension);
+				}
 			}
 		}
 

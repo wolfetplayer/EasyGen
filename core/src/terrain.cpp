@@ -74,6 +74,12 @@ namespace easygen
 			return static_cast<double>(value & 0xFFFFu) / static_cast<double>(0x7FFFu) - 1.0;
 		}
 
+		double interleavedGradientNoise(int x, int y)
+		{
+			const double value = 52.9829189 * std::fmod(0.06711056 * static_cast<double>(x) + 0.00583715 * static_cast<double>(y), 1.0);
+			return value - std::floor(value);
+		}
+
 		void writeTriangleBrush(std::ostream& out, const Vec3& a, const Vec3& b, const Vec3& c, double bottom, bool thinMesh, const std::string& shader, const std::string& sideShader, std::size_t index)
 		{
 			const Vec3 d{ a.x, a.y, thinMesh ? a.z - 16.0 : bottom };
@@ -746,8 +752,9 @@ namespace easygen
 				if (soft > 0.0 && distance > innerRadius)
 				{
 					const double t = clamp((radius - distance) / std::max(1e-6, radius - innerRadius), 0.0, 1.0);
-					const double threshold = (sculptNoise(x, y) + 1.0) * 0.5;
-					if (threshold >= t)
+					const double probability = t * t * (3.0 - 2.0 * t);
+					const double threshold = interleavedGradientNoise(x + layer * 37, y + layer * 17);
+					if (threshold >= probability)
 					{
 						continue;
 					}

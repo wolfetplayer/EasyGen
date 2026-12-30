@@ -11,6 +11,8 @@ target_link_libraries(easygen PRIVATE
 	OpenGL::GL
 	glu32
 	comdlg32
+	shell32
+	ole32
 )
 
 if(WIN32)

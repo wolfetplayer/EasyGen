@@ -353,6 +353,10 @@ namespace
 		out.write(reinterpret_cast<const char*>(header), sizeof(header));
 		out.write(reinterpret_cast<const char*>(pixels), sizeof(pixels));
 		out.close();
+		std::filesystem::create_directories(root / "models");
+		std::filesystem::copy_file(file, root / "models" / "ignored.tga");
+		std::filesystem::create_directories(root / "models" / "test");
+		std::filesystem::copy_file(file, root / "models" / "test" / "tree.tga");
 
 		easygen::TextureLibrary library;
 		library.addSearchRoot(root);
@@ -375,6 +379,17 @@ namespace
 		check(hasRed, "texture red pixel", __LINE__);
 		const std::vector<std::string> listed = library.listTextures();
 		check(listed.size() == 1 && listed[0] == "textures/test/tex", "texture list", __LINE__);
+		easygen::TextureLibrary texturesFolderLibrary;
+		texturesFolderLibrary.addSearchRoot(root / "textures");
+		const auto directImage = texturesFolderLibrary.load("test/tex");
+		check(directImage != nullptr, "texture load from textures folder root", __LINE__);
+		const auto normalizedImage = texturesFolderLibrary.load("textures/test/tex");
+		check(normalizedImage != nullptr, "texture load from textures folder root with prefix", __LINE__);
+		const auto modelImage = library.load("models/test/tree");
+		check(modelImage != nullptr, "texture load from models path", __LINE__);
+		const std::vector<std::string> listedFromTexturesFolder = texturesFolderLibrary.listTextures();
+		check(listedFromTexturesFolder.size() == 1 && listedFromTexturesFolder[0] == "test/tex",
+			"texture list from textures folder root", __LINE__);
 		std::filesystem::remove_all(root);
 	}
 
@@ -923,6 +938,31 @@ namespace
 		check(model.surfaces[0].vertices.size() == 3, "model vertices", __LINE__);
 		check(model.surfaces[0].triangles.size() == 1, "model triangles", __LINE__);
 		check(model.surfaces[0].shader == "common/caulk", "model shader", __LINE__);
+		const std::vector<unsigned char> modelBytes = readBinary(path);
+		easygen::Md3Model memoryModel;
+		check(memoryModel.loadFromMemory(modelBytes, "memory.md3", error), "model load from memory", __LINE__);
+		check(memoryModel.surfaces.size() == 1 && memoryModel.surfaces[0].vertices.size() == 3, "model memory data", __LINE__);
+		const std::filesystem::path modelRoot = std::filesystem::temp_directory_path() / "easygen-model-library-test";
+		std::filesystem::remove_all(modelRoot);
+		std::filesystem::create_directories(modelRoot / "models");
+		std::filesystem::copy_file(path, modelRoot / "models" / "test.md3");
+		easygen::TextureLibrary modelLibrary;
+		modelLibrary.addSearchRoot(modelRoot);
+		const std::vector<std::string> models = modelLibrary.listModels();
+		check(models.size() == 1 && models[0] == "models/test.md3", "model list", __LINE__);
+		std::vector<unsigned char> loadedModelData;
+		check(modelLibrary.loadModelData("models/test.md3", loadedModelData), "model data load", __LINE__);
+		check(loadedModelData == modelBytes, "model data contents", __LINE__);
+		check(modelLibrary.loadModelData("test.md3", loadedModelData), "model data load without models prefix", __LINE__);
+		std::filesystem::create_directories(modelRoot / "textures");
+		easygen::TextureLibrary texturesModelLibrary;
+		texturesModelLibrary.addSearchRoot(modelRoot / "textures");
+		const std::vector<std::string> modelsFromTexturesRoot = texturesModelLibrary.listModels();
+		check(modelsFromTexturesRoot.size() == 1 && modelsFromTexturesRoot[0] == "models/test.md3",
+			"model list from textures root", __LINE__);
+		check(texturesModelLibrary.loadModelData("models/test.md3", loadedModelData),
+			"model data load from textures root", __LINE__);
+		std::filesystem::remove_all(modelRoot);
 		std::filesystem::remove(path);
 	}
 

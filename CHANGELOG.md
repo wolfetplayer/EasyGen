@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Tree planter
+
+- Added a Tree Planter brush to the Models tab: select one or more loaded MD3 models and drag in the viewport to scatter them.
+- Supports single or random-range scale, optional random yaw, plant radius, density, minimum spacing, and maximum slope.
+- Planted models snap their base to the terrain and are skipped on steep slopes, outside terrain bounds, or too close to existing models.
+- Added generated 3D thumbnails for MD3 assets in the planter model list and the selected-model editor.
+- Added a Model Browser that lists MD3 models from loose files and `.pk3` archives, previews them with their textures, and loads selected models in bulk.
+- Model shader paths under `models/` are now resolved by the texture library.
+- `.pk3` scanning now also checks immediate subfolders and the parent of a `textures`/`models` root, so models are found when Texture root points at `textures` or the game install folder.
+- The Model Browser displays the active Texture root and explains when no models were found.
+
+### Fixes
+
+- Texture browser previews now load correctly when the texture root points directly at a `textures` folder, and thumbnails are downscaled to reduce GPU memory use.
+- Texture listing now scans only the `textures` tree (loose files and `.pk3` entries) instead of every directory under the root.
+- Thumbnails are generated only for visible rows and the cache evicts the least recently used entries.
+- Soft painting now uses smoothstep feathering and interleaved-gradient-noise dithering, with a softer default edge.
+- Fixed terrain layer blending in the viewport: the second layer pass was rejected by the default depth test, so only the first layer was visible.
+- Texture lookup can also use a `.pk3` file directly as the texture root.
+- Added Browse buttons next to the Texture root field in Preferences and Layers, sized to stay inside the panel.
+
 ## EasyGen 2.0.2
 
 ### Sculpting

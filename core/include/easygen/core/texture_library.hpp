@@ -24,6 +24,8 @@ namespace easygen
 		void addSearchRoot(const std::filesystem::path& root);
 		std::shared_ptr<const TextureImage> load(const std::string& name);
 		std::vector<std::string> listTextures() const;
+		std::vector<std::string> listModels() const;
+		bool loadModelData(const std::string& name, std::vector<unsigned char>& data);
 
 	private:
 		struct ZipEntry
