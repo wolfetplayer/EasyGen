@@ -115,7 +115,7 @@ A self-signed certificate does not remove SmartScreen warnings for other users. 
 
 ## Project files
 
-EasyGen saves `.egn` project format v5. Older v2, v3, and v4 projects and legacy EasyGen 1.4 `.egn` projects are still readable.
+EasyGen saves `.egn` project format v6. Older v2, v3, v4, and v5 projects and legacy EasyGen 1.4 `.egn` projects are still readable.
 
 ## Limitations
 
