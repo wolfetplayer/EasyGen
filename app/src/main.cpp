@@ -242,6 +242,7 @@ namespace
 	bool openProjectAtPath(AppState& app, const std::string& path);
 	void clearTextureBrowserThumbnails(AppState& app);
 	void syncModifierToStack(AppState& app);
+	void modifierEdited(AppState& app);
 
 	std::size_t countLines(const std::string& text)
 	{
@@ -2217,8 +2218,7 @@ namespace
 		{
 			app.modifier.radius = 512.0;
 		}
-		syncModifierToStack(app);
-		app.modifierPreviewDirty = true;
+		modifierEdited(app);
 		app.status = "Loaded MDF: " + app.modifier.program->name;
 	}
 
@@ -2407,6 +2407,18 @@ namespace
 		}
 	}
 
+	void modifierEdited(AppState& app)
+	{
+		app.modifier.radius = std::max(1.0, app.modifier.radius);
+		app.modifier.iterations = std::clamp(app.modifier.iterations, 1, 512);
+		syncModifierToStack(app);
+		app.modifierPreviewDirty = true;
+		if (!app.modifierStack.empty())
+		{
+			app.modifierPreview = true;
+		}
+	}
+
 	void addModifierToStack(AppState& app)
 	{
 		app.modifierStack.push_back(app.modifier);
@@ -2427,7 +2439,12 @@ namespace
 		{
 			app.modifier = app.modifierStack[static_cast<std::size_t>(app.selectedModifier)];
 		}
-		app.modifierPreviewDirty = true;
+		else
+		{
+			app.modifierPreview = false;
+			app.previewTerrain = easygen::Terrain{};
+		}
+		modifierEdited(app);
 	}
 
 	void moveSelectedModifier(AppState& app, int direction)
@@ -2443,7 +2460,7 @@ namespace
 		}
 		std::swap(app.modifierStack[static_cast<std::size_t>(app.selectedModifier)], app.modifierStack[static_cast<std::size_t>(target)]);
 		app.selectedModifier = target;
-		app.modifierPreviewDirty = true;
+		modifierEdited(app);
 	}
 
 	const char* modifierTypeName(easygen::TerrainModifierType type)
@@ -2472,8 +2489,7 @@ namespace
 		{
 			app.modifier.x = hit.x;
 			app.modifier.y = hit.y;
-			syncModifierToStack(app);
-			app.modifierPreviewDirty = true;
+			modifierEdited(app);
 			app.status = "Placed modifier at view center";
 		}
 	}
@@ -3131,6 +3147,38 @@ namespace
 		glLineWidth(1.0f);
 	}
 
+	void drawModifierBrush(const AppState& app, const easygen::Terrain& terrain)
+	{
+		if (app.activeTool != 3 || !terrain.valid() || app.modifier.radius <= 0.0)
+		{
+			return;
+		}
+		glDisable(GL_TEXTURE_2D);
+		glDisable(GL_BLEND);
+		glColor3f(1.0f, 0.7f, 0.15f);
+		glLineWidth(2.0f);
+		constexpr int segments = 64;
+		glBegin(GL_LINE_LOOP);
+		for (int i = 0; i < segments; ++i)
+		{
+			const double angle = static_cast<double>(i) / static_cast<double>(segments) * 3.14159265358979323846 * 2.0;
+			const double x = app.modifier.x + std::cos(angle) * app.modifier.radius;
+			const double y = app.modifier.y + std::sin(angle) * app.modifier.radius;
+			glVertex3d(x, y, terrain.heightAt(x, y) + 2.0);
+		}
+		glEnd();
+		const double centerZ = terrain.heightAt(app.modifier.x, app.modifier.y) + 2.0;
+		const double cross = std::max(4.0, std::min(app.modifier.radius * 0.1, 32.0));
+		glBegin(GL_LINES);
+		glVertex3d(app.modifier.x - cross, app.modifier.y, centerZ);
+		glVertex3d(app.modifier.x + cross, app.modifier.y, centerZ);
+		glVertex3d(app.modifier.x, app.modifier.y - cross, centerZ);
+		glVertex3d(app.modifier.x, app.modifier.y + cross, centerZ);
+		glEnd();
+		glLineWidth(1.0f);
+		glColor3f(1.0f, 1.0f, 1.0f);
+	}
+
 	void renderScene(AppState& app, int width, int height)
 	{
 		if (width <= 0 || height <= 0)
@@ -3179,6 +3227,7 @@ namespace
 		drawModelSelection(app);
 		drawTerrainFrames(app, terrain);
 		drawBrushCursor(app);
+		drawModifierBrush(app, terrain);
 		drawAxes(app);
 	}
 
@@ -3289,18 +3338,32 @@ namespace
 		}
 		if (io.MouseWheel != 0.0f)
 		{
-			double speed = app.flySpeed;
-			if (io.KeyShift)
+			if (app.activeTool == 3 && io.KeyShift)
 			{
-				speed *= 4.0;
+				app.modifier.radius = std::max(1.0, app.modifier.radius + io.MouseWheel * std::max(8.0, app.modifier.radius * 0.1));
+				modifierEdited(app);
 			}
-			if (io.KeyCtrl)
+			else if (app.activeTool == 3 && io.KeyCtrl)
 			{
-				speed *= 0.25;
+				app.modifier.height += io.MouseWheel * 8.0;
+				modifierEdited(app);
 			}
-			app.camera.moveForward(io.MouseWheel * speed * 0.15);
+			else
+			{
+				double speed = app.flySpeed;
+				if (io.KeyShift)
+				{
+					speed *= 4.0;
+				}
+				if (io.KeyCtrl)
+				{
+					speed *= 0.25;
+				}
+				app.camera.moveForward(io.MouseWheel * speed * 0.15);
+			}
 		}
-		if (io.MouseDown[0] && !io.MouseDown[1] && !io.MouseDown[2] && app.terrain.valid() && !app.modifierPreview)
+		if (io.MouseDown[0] && !io.MouseDown[1] && !io.MouseDown[2] && app.terrain.valid() && !app.modifierPreview &&
+		    (app.activeTool == 1 || app.activeTool == 2))
 		{
 			easygen::Ray ray;
 			easygen::Vec3 hit;
@@ -3392,6 +3455,20 @@ namespace
 					app.modifierPreviewDirty = true;
 					app.dirty = true;
 					updateWindowTitle(app);
+				}
+			}
+		}
+		if (io.MouseDown[0] && !io.MouseDown[1] && !io.MouseDown[2] && app.activeTool == 3 && app.terrain.valid())
+		{
+			easygen::Ray ray;
+			easygen::Vec3 hit;
+			if (computeRay(app, io, ray) && app.terrain.raycast(ray, hit))
+			{
+				if (std::fabs(app.modifier.x - hit.x) > 1e-6 || std::fabs(app.modifier.y - hit.y) > 1e-6)
+				{
+					app.modifier.x = hit.x;
+					app.modifier.y = hit.y;
+					modifierEdited(app);
 				}
 			}
 		}
@@ -3841,6 +3918,10 @@ namespace
 				"  Wheel: forward / back\n"
 				"  Shift: faster, Ctrl: slower\n"
 				"  Left-drag: sculpt or paint\n\n"
+				"Modifiers\n"
+				"  Left-click/drag on terrain: place active modifier\n"
+				"  Shift+Wheel: radius\n"
+				"  Ctrl+Wheel: height\n\n"
 				"Session\n"
 				"  Ctrl+Z / Ctrl+Y: undo / redo\n"
 				"  Ctrl+S: save project\n"
@@ -4280,6 +4361,7 @@ namespace
 		if (app.activeTool == 3)
 		{
 		ImGui::SeparatorText("Modifiers");
+		ImGui::TextWrapped("Add a modifier, then click/drag on the terrain to place it. Shift+Wheel = radius, Ctrl+Wheel = height. Preview shows the stack; Apply Stack bakes it.");
 		if (app.modifierStack.empty())
 		{
 			ImGui::TextUnformatted("No modifiers in the stack.");
@@ -4333,13 +4415,6 @@ namespace
 		}
 		ImGui::EndDisabled();
 		ImGui::SameLine();
-		ImGui::BeginDisabled(app.modifierStack.empty());
-		if (ImGui::Button("Apply Stack"))
-		{
-			applyModifier(app);
-		}
-		ImGui::EndDisabled();
-		ImGui::SameLine();
 		if (ImGui::Button("Clear"))
 		{
 			app.modifierStack.clear();
@@ -4356,6 +4431,23 @@ namespace
 			app.modifier.type = static_cast<easygen::TerrainModifierType>(modifierType);
 			modifierChanged = true;
 		}
+		const char* modifierHelp = "";
+		switch (app.modifier.type)
+		{
+		case easygen::TerrainModifierType::Hill: modifierHelp = "Rounded hill: Radius = falloff distance, Height = peak height."; break;
+		case easygen::TerrainModifierType::Sphere: modifierHelp = "Spherical dome: Radius = sphere radius, Height = base offset."; break;
+		case easygen::TerrainModifierType::Cone: modifierHelp = "Cone: Radius = base radius, Height = peak height."; break;
+		case easygen::TerrainModifierType::Noise: modifierHelp = "Random noise inside Radius, amplitude = Height."; break;
+		case easygen::TerrainModifierType::Scale: modifierHelp = "Scales the whole terrain so its maximum height becomes Height."; break;
+		case easygen::TerrainModifierType::Level: modifierHelp = "Sets heights inside Radius to Height."; break;
+		case easygen::TerrainModifierType::Smooth: modifierHelp = "Smooths heights inside Radius."; break;
+		case easygen::TerrainModifierType::Terrace: modifierHelp = "Snaps heights inside Radius to multiples of Height."; break;
+		case easygen::TerrainModifierType::Erosion: modifierHelp = "Erosion inside Radius; Height = strength, Iterations = passes."; break;
+		case easygen::TerrainModifierType::Mdf: modifierHelp = "Legacy .mdf script modifier."; break;
+		}
+		ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+		ImGui::TextWrapped("%s", modifierHelp);
+		ImGui::PopStyleColor();
 		if (ImGui::Button("Load MDF..."))
 		{
 			loadMdfInteractive(app);
@@ -4385,7 +4477,6 @@ namespace
 		modifierChanged |= ImGui::InputDouble("Modifier Y", &app.modifier.y, 16.0, 128.0, "%.1f");
 		modifierChanged |= ImGui::InputDouble("Radius", &app.modifier.radius, 16.0, 128.0, "%.1f");
 		modifierChanged |= ImGui::InputDouble("Height", &app.modifier.height, 8.0, 64.0, "%.1f");
-		modifierChanged |= ImGui::InputDouble("Scale", &app.modifier.scale, 0.1, 0.5, "%.2f");
 		if (app.modifier.type == easygen::TerrainModifierType::Erosion)
 		{
 			modifierChanged |= ImGui::InputInt("Iterations", &app.modifier.iterations, 1, 16);
@@ -4426,8 +4517,7 @@ namespace
 		ImGui::EndDisabled();
 		if (modifierChanged)
 		{
-			syncModifierToStack(app);
-			app.modifierPreviewDirty = true;
+			modifierEdited(app);
 		}
 		if (app.modifierPreview)
 		{
@@ -4727,6 +4817,10 @@ namespace
 		else if (app.activeTool == 2)
 		{
 			std::snprintf(brushInfo, sizeof(brushInfo), "  |  Paint R: %.0f", app.brushRadius);
+		}
+		else if (app.activeTool == 3)
+		{
+			std::snprintf(brushInfo, sizeof(brushInfo), "  |  Modifier R: %.0f  H: %.1f", app.modifier.radius, app.modifier.height);
 		}
 		if (app.cursorTerrainValid)
 		{

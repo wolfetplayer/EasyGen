@@ -723,7 +723,7 @@ namespace easygen
 				    modifier.type < 0 || modifier.type > 9 || modifier.mode < 0 || modifier.mode > 2 ||
 				    !finite(modifier.x) || !finite(modifier.y) || !finite(modifier.radius) ||
 				    !finite(modifier.height) || !finite(modifier.scale) ||
-				    modifier.radius <= 0.0 || modifier.height < 0.0 || modifier.scale <= 0.0 ||
+				    modifier.radius <= 0.0 || modifier.scale <= 0.0 ||
 				    modifier.iterations < 1 || modifier.iterations > 512 || enabled > 1)
 				{
 					error = "invalid project modifier: " + path;

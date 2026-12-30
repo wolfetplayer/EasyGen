@@ -429,7 +429,7 @@ namespace
 		project.modifiers.push_back({
 			static_cast<int>(easygen::TerrainModifierType::Hill),
 			static_cast<int>(easygen::TerrainModifierMode::Add),
-			10.0, 20.0, 300.0, 80.0, 1.5, 7u, 32, true
+			10.0, 20.0, 300.0, -80.0, 1.5, 7u, 32, true
 		});
 
 		const std::filesystem::path path = std::filesystem::temp_directory_path() / "easygen-project-test.egn";
@@ -452,6 +452,7 @@ namespace
 		check(loaded.modifiers.size() == 1, "project modifier count", __LINE__);
 		check(loaded.modifiers[0].type == static_cast<int>(easygen::TerrainModifierType::Hill), "project modifier type", __LINE__);
 		check(std::fabs(loaded.modifiers[0].radius - 300.0) < 1e-6, "project modifier radius", __LINE__);
+		check(std::fabs(loaded.modifiers[0].height + 80.0) < 1e-6, "project modifier negative height", __LINE__);
 		check(loaded.modifiers[0].iterations == 32 && loaded.modifiers[0].enabled, "project modifier options", __LINE__);
 		std::filesystem::remove(path);
 	}
