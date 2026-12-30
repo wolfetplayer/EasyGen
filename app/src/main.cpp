@@ -45,7 +45,7 @@
 
 namespace
 {
-	constexpr const char* kEasyGenVersion = "2.0.0";
+	constexpr const char* kEasyGenVersion = "2.0.1";
 
 	struct UndoState
 	{
@@ -145,6 +145,11 @@ namespace
 		float                             terrainOriginX = -1024.0f;
 		float                             terrainOriginY = -1024.0f;
 		float                             terrainOriginZ = 0.0f;
+		bool                              terrainFieldEditActive = false;
+		unsigned int                      terrainFieldEditId = 0;
+		bool                              terrainFieldEditDirty = false;
+		easygen::Terrain                  terrainFieldEditBase;
+		float                             terrainFieldEditBaseOriginZ = 0.0f;
 		char                              terrainTopShader[128]{};
 		char                              terrainShaderFolder[128]{};
 		char                              terrainShaderName[128]{};
@@ -168,7 +173,6 @@ namespace
 		bool                              terrainLockShape = false;
 		int                               terrainAlignX = 1;
 		int                               terrainAlignY = 1;
-		float                             terrainOriginStep = 64.0f;
 		float                             terrainMaxHeight = 0.0f;
 		int                               posterizeLevels = 8;
 		bool                              mirrorEnlarge = false;
@@ -193,6 +197,8 @@ namespace
 		bool                              cursorTerrainValid = false;
 		easygen::Vec3                     cursorTerrainHit;
 		bool                              showGrid = true;
+		float                             gridStep = 128.0f;
+		std::array<float, 3>              gridColor{ 0.22f, 0.27f, 0.32f };
 		int                               theme = 0;
 		float                             uiScale = 1.0f;
 		easygen::TerrainModifier          modifier;
@@ -1699,10 +1705,102 @@ namespace
 			app.terrainAlignX,
 			app.terrainAlignY);
 		syncTerrainFields(app);
-		fitCamera(app);
 		app.dirty = true;
 		updateWindowTitle(app);
 		app.status = app.terrainLockShape ? "Applied terrain size with preserved shape" : "Applied terrain size";
+	}
+
+	void beginTerrainFieldEdit(AppState& app)
+	{
+		const ImGuiID id = ImGui::GetItemID();
+		if (app.terrainFieldEditActive && app.terrainFieldEditId != id)
+		{
+			app.terrainFieldEditActive = false;
+		}
+		if (!app.terrainFieldEditActive)
+		{
+			app.terrainFieldEditActive = true;
+			app.terrainFieldEditId = id;
+			app.terrainFieldEditDirty = false;
+			app.terrainFieldEditBase = app.terrain;
+			app.terrainFieldEditBaseOriginZ = app.terrainOriginZ;
+		}
+	}
+
+	void applyTerrainFieldEdit(AppState& app)
+	{
+		if (!app.terrainFieldEditActive)
+		{
+			return;
+		}
+		const easygen::Terrain& base = app.terrainFieldEditBase;
+		const int    cellsX = std::clamp(app.terrainCellsX, 2, 512);
+		const int    cellsY = std::clamp(app.terrainCellsY, 2, 512);
+		const double widthX = std::max(64.0, static_cast<double>(app.terrainWidthX));
+		const double widthY = std::max(64.0, static_cast<double>(app.terrainWidthY));
+		const double originX = static_cast<double>(app.terrainOriginX);
+		const double originY = static_cast<double>(app.terrainOriginY);
+		const double originZ = static_cast<double>(app.terrainOriginZ);
+		const double baseWidthX = base.maxX() - base.minX();
+		const double baseWidthY = base.maxY() - base.minY();
+		const bool   sizeChanged = cellsX != base.cellsX() || cellsY != base.cellsY() ||
+		                           std::fabs(widthX - baseWidthX) > 1e-6 || std::fabs(widthY - baseWidthY) > 1e-6;
+		if (!app.terrainFieldEditDirty)
+		{
+			const bool originChanged = std::fabs(originX - base.minX()) > 1e-6 ||
+			                           std::fabs(originY - base.minY()) > 1e-6 ||
+			                           std::fabs(originZ - static_cast<double>(app.terrainFieldEditBaseOriginZ)) > 1e-6;
+			if (!sizeChanged && !originChanged)
+			{
+				return;
+			}
+			UndoState state{ base, app.material, app.activeLayer };
+			pushUndoState(app, std::move(state));
+			app.terrainFieldEditDirty = true;
+		}
+		const bool   lockShape = app.terrainLockShape;
+		const double baseHeight = lockShape ? static_cast<double>(app.terrainFieldEditBaseOriginZ) : originZ;
+		app.terrain = base;
+		if (sizeChanged)
+		{
+			app.terrain.resize(
+				cellsX,
+				cellsY,
+				base.minX(),
+				base.minY(),
+				widthX,
+				widthY,
+				lockShape,
+				baseHeight,
+				app.terrainAlignX,
+				app.terrainAlignY);
+		}
+		app.terrain.translate(originX - base.minX(), originY - base.minY(), 0.0);
+		if (!sizeChanged || lockShape)
+		{
+			app.terrain.translate(0.0, 0.0, originZ - static_cast<double>(app.terrainFieldEditBaseOriginZ));
+		}
+		app.terrainOriginZ = static_cast<float>(originZ);
+		app.modifierPreviewDirty = true;
+		app.dirty = true;
+		updateWindowTitle(app);
+	}
+
+	void endTerrainFieldEdit(AppState& app)
+	{
+		if (!app.terrainFieldEditActive || app.terrainFieldEditId != ImGui::GetItemID())
+		{
+			return;
+		}
+		const bool edited = app.terrainFieldEditDirty;
+		app.terrainFieldEditActive = false;
+		app.terrainFieldEditId = 0;
+		app.terrainFieldEditDirty = false;
+		if (edited)
+		{
+			syncTerrainFields(app);
+			app.status = "Updated terrain grid";
+		}
 	}
 
 	void fitTerrain(AppState& app)
@@ -1719,6 +1817,7 @@ namespace
 		else
 		{
 			applyTerrainSize(app);
+			fitCamera(app);
 			app.status = "Terrain reset";
 		}
 	}
@@ -1774,17 +1873,6 @@ namespace
 		app.dirty = true;
 		updateWindowTitle(app);
 		app.status = enlarge ? "Mirrored terrain on Y and enlarged" : "Mirrored terrain on Y";
-	}
-
-	void translateTerrain(AppState& app, double dx, double dy, double dz)
-	{
-		pushUndo(app);
-		app.terrain.translate(dx, dy, dz);
-		syncTerrainFields(app);
-		app.modifierPreviewDirty = true;
-		app.dirty = true;
-		updateWindowTitle(app);
-		app.status = "Moved terrain origin";
 	}
 
 	void clearExcludedTriangles(AppState& app)
@@ -1881,6 +1969,16 @@ namespace
 			else if (key == "culling") app.viewCulling = std::atoi(value.c_str()) != 0;
 			else if (key == "smooth") app.terrainSmoothShading = std::atoi(value.c_str()) != 0;
 			else if (key == "axes") app.showAxes = std::atoi(value.c_str()) != 0;
+			else if (key == "grid") app.showGrid = std::atoi(value.c_str()) != 0;
+			else if (key == "gridStep") app.gridStep = std::clamp(static_cast<float>(std::atof(value.c_str())), 1.0f, 8192.0f);
+			else if (key == "gridColor")
+			{
+				float red = 0.0f, green = 0.0f, blue = 0.0f;
+				if (std::sscanf(value.c_str(), "%f,%f,%f", &red, &green, &blue) == 3)
+				{
+					app.gridColor = { std::clamp(red, 0.0f, 1.0f), std::clamp(green, 0.0f, 1.0f), std::clamp(blue, 0.0f, 1.0f) };
+				}
+			}
 			else if (key == "steep") app.showSteepTriangles = std::atoi(value.c_str()) != 0;
 			else if (key == "excluded") app.showExcludedTriangles = std::atoi(value.c_str()) != 0;
 			else if (key == "quadFrame") app.terrainQuadFrame = std::atoi(value.c_str()) != 0;
@@ -1923,6 +2021,9 @@ namespace
 		file << "culling=" << (app.viewCulling ? 1 : 0) << '\n';
 		file << "smooth=" << (app.terrainSmoothShading ? 1 : 0) << '\n';
 		file << "axes=" << (app.showAxes ? 1 : 0) << '\n';
+		file << "grid=" << (app.showGrid ? 1 : 0) << '\n';
+		file << "gridStep=" << app.gridStep << '\n';
+		file << "gridColor=" << app.gridColor[0] << ',' << app.gridColor[1] << ',' << app.gridColor[2] << '\n';
 		file << "steep=" << (app.showSteepTriangles ? 1 : 0) << '\n';
 		file << "excluded=" << (app.showExcludedTriangles ? 1 : 0) << '\n';
 		file << "quadFrame=" << (app.terrainQuadFrame ? 1 : 0) << '\n';
@@ -2913,7 +3014,7 @@ namespace
 		{
 			return;
 		}
-		const double step = 128.0;
+		const double step = std::max(1.0, static_cast<double>(app.gridStep));
 		const double x0 = std::floor(app.terrain.minX() / step) * step;
 		const double y0 = std::floor(app.terrain.minY() / step) * step;
 		const double x1 = std::ceil(app.terrain.maxX() / step) * step;
@@ -2921,7 +3022,7 @@ namespace
 		const double z = static_cast<double>(app.terrainOriginZ);
 		glDisable(GL_TEXTURE_2D);
 		glDisable(GL_BLEND);
-		glColor3f(0.22f, 0.27f, 0.32f);
+		glColor3f(app.gridColor[0], app.gridColor[1], app.gridColor[2]);
 		glBegin(GL_LINES);
 		for (double x = x0; x <= x1 + 1e-6; x += step)
 		{
@@ -3508,6 +3609,7 @@ namespace
 				ImGui::MenuItem("Culling", nullptr, &app.viewCulling);
 				ImGui::MenuItem("Smooth Shading", nullptr, &app.terrainSmoothShading);
 				ImGui::MenuItem("Axes", nullptr, &app.showAxes);
+				ImGui::MenuItem("Grid", nullptr, &app.showGrid);
 				ImGui::MenuItem("Show Excluded Triangles", nullptr, &app.showExcludedTriangles);
 				ImGui::MenuItem("Steep Triangles", nullptr, &app.showSteepTriangles);
 				ImGui::Separator();
@@ -3989,13 +4091,45 @@ namespace
 		ImGui::Text("Grid: %d x %d  Height: %.1f .. %.1f", app.terrain.cellsX(), app.terrain.cellsY(), app.terrain.minHeight(), app.terrain.maxHeight());
 		ImGui::Text("Cell size: %.1f x %.1f", app.terrain.cellWidth(), app.terrain.cellHeight());
 		ImGui::SeparatorText("Terrain size");
-		ImGui::InputFloat("Width X", &app.terrainWidthX, 64.0f, 256.0f, "%.0f");
-		ImGui::InputFloat("Width Y", &app.terrainWidthY, 64.0f, 256.0f, "%.0f");
-		ImGui::InputFloat("Origin X", &app.terrainOriginX, 64.0f, 256.0f, "%.0f");
-		ImGui::InputFloat("Origin Y", &app.terrainOriginY, 64.0f, 256.0f, "%.0f");
-		ImGui::InputFloat("Origin Z", &app.terrainOriginZ, 16.0f, 64.0f, "%.1f");
-		ImGui::InputInt("Cells X", &app.terrainCellsX, 1, 8);
-		ImGui::InputInt("Cells Y", &app.terrainCellsY, 1, 8);
+		ImGui::TextDisabled("Ctrl+Click a slider to type an exact value.");
+		const auto terrainFloatSlider = [&](const char* label, float* value, float minValue, float maxValue, const char* format, ImGuiSliderFlags flags = 0) {
+			const bool changed = ImGui::SliderFloat(label, value, minValue, maxValue, format, flags);
+			if (ImGui::IsItemActivated())
+			{
+				beginTerrainFieldEdit(app);
+			}
+			if (changed)
+			{
+				applyTerrainFieldEdit(app);
+			}
+			if (ImGui::IsItemDeactivated())
+			{
+				endTerrainFieldEdit(app);
+			}
+		};
+		const auto terrainIntSlider = [&](const char* label, int* value, int minValue, int maxValue) {
+			const bool changed = ImGui::SliderInt(label, value, minValue, maxValue);
+			if (ImGui::IsItemActivated())
+			{
+				beginTerrainFieldEdit(app);
+			}
+			if (changed)
+			{
+				applyTerrainFieldEdit(app);
+			}
+			if (ImGui::IsItemDeactivated())
+			{
+				endTerrainFieldEdit(app);
+			}
+		};
+		terrainFloatSlider("Width X", &app.terrainWidthX, 64.0f, 65536.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
+		terrainFloatSlider("Width Y", &app.terrainWidthY, 64.0f, 65536.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
+		terrainFloatSlider("Origin X", &app.terrainOriginX, -65536.0f, 65536.0f, "%.0f");
+		terrainFloatSlider("Origin Y", &app.terrainOriginY, -65536.0f, 65536.0f, "%.0f");
+		terrainFloatSlider("Origin Z", &app.terrainOriginZ, -16384.0f, 16384.0f, "%.1f");
+		terrainIntSlider("Cells X", &app.terrainCellsX, 2, 512);
+		terrainIntSlider("Cells Y", &app.terrainCellsY, 2, 512);
+		ImGui::TextWrapped("Cells X/Y = quads per axis (2..512). Each quad is 2 triangles and exports as 2 brushes.");
 		ImGui::Checkbox("Lock terrain shape", &app.terrainLockShape);
 		ImGui::Combo("X align", &app.terrainAlignX, "Left\0Center\0Right\0");
 		ImGui::Combo("Y align", &app.terrainAlignY, "Bottom\0Center\0Top\0");
@@ -4040,41 +4174,23 @@ namespace
 		{
 			mirrorTerrainY(app, app.mirrorEnlarge);
 		}
-		ImGui::InputFloat("Origin step", &app.terrainOriginStep, 8.0f, 32.0f, "%.0f");
-		if (ImGui::Button("- X"))
-		{
-			translateTerrain(app, -app.terrainOriginStep, 0.0, 0.0);
-		}
-		ImGui::SameLine();
-		if (ImGui::Button("+ X"))
-		{
-			translateTerrain(app, app.terrainOriginStep, 0.0, 0.0);
-		}
-		ImGui::SameLine();
-		if (ImGui::Button("- Y"))
-		{
-			translateTerrain(app, 0.0, -app.terrainOriginStep, 0.0);
-		}
-		ImGui::SameLine();
-		if (ImGui::Button("+ Y"))
-		{
-			translateTerrain(app, 0.0, app.terrainOriginStep, 0.0);
-		}
-		ImGui::SameLine();
-		if (ImGui::Button("- Z"))
-		{
-			translateTerrain(app, 0.0, 0.0, -app.terrainOriginStep);
-		}
-		ImGui::SameLine();
-		if (ImGui::Button("+ Z"))
-		{
-			translateTerrain(app, 0.0, 0.0, app.terrainOriginStep);
-		}
 		if (ImGui::Button("Get Origin From Reference") && app.hasReference)
 		{
-			app.terrainOriginX = static_cast<float>(referenceGroundMin(app).x);
-			app.terrainOriginY = static_cast<float>(referenceGroundMin(app).y);
-			app.terrainOriginZ = static_cast<float>(app.reference.floorHeight - 4.0);
+			const float originX = static_cast<float>(referenceGroundMin(app).x);
+			const float originY = static_cast<float>(referenceGroundMin(app).y);
+			const float originZ = static_cast<float>(app.reference.floorHeight - 4.0);
+			pushUndo(app);
+			app.terrain.translate(
+				static_cast<double>(originX) - app.terrain.minX(),
+				static_cast<double>(originY) - app.terrain.minY(),
+				static_cast<double>(originZ) - static_cast<double>(app.terrainOriginZ));
+			app.terrainOriginX = originX;
+			app.terrainOriginY = originY;
+			app.terrainOriginZ = originZ;
+			app.modifierPreviewDirty = true;
+			app.dirty = true;
+			updateWindowTitle(app);
+			app.status = "Moved terrain origin to reference";
 		}
 		ImGui::Checkbox("Show excluded triangles", &app.showExcludedTriangles);
 		}
@@ -4485,6 +4601,11 @@ namespace
 			ImGui::Checkbox("Axes", &app.showAxes);
 			ImGui::SameLine();
 			ImGui::Checkbox("Grid", &app.showGrid);
+			if (app.showGrid)
+			{
+				ImGui::SliderFloat("Grid step", &app.gridStep, 8.0f, 2048.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
+				ImGui::ColorEdit3("Grid color", app.gridColor.data(), ImGuiColorEditFlags_NoInputs);
+			}
 			ImGui::Checkbox("Excluded triangles", &app.showExcludedTriangles);
 			ImGui::SameLine();
 			ImGui::Checkbox("Steep triangles", &app.showSteepTriangles);
