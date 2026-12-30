@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## EasyGen 2.0.4
 
 ### Terrain layers
 
@@ -15,7 +15,8 @@
 ### Terrain painting
 
 - Layer painting now evaluates the whole brush stroke and refuses only vertex changes that would leave a triangle with three distinct layers in the final stroke result. EasyGen only supports one- and two-layer shaders, so such triangles cannot be blended correctly. Painting a complete triangle to a new layer works; a partial stroke that would leave three layers is skipped.
-- Existing projects are checked on open. Three-layer triangles are repaired by moving the highest-index vertex to the middle layer, and the project is marked modified so the fix can be saved.
+- Existing projects are checked on open. Three-layer triangles are repaired by moving the highest-index vertex to the middle layer, and the project is marked modified so the fix can be saved. The automatic repair is undoable with Ctrl+Z.
+- Version bumped to 2.0.4.
 
 ## EasyGen 2.0.3
 
