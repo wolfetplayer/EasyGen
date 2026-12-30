@@ -76,6 +76,7 @@ namespace easygen
 		void   swapDiagonal(int x, int y);
 		void   setTriangleExcluded(int x, int y, int triangle, bool excluded);
 		void   clearExcludedTriangles();
+		std::size_t brushCount(bool includeExcluded = false) const;
 		bool   swapDiagonalAt(const Vec3& hit);
 		bool   toggleTriangleExcludedAt(const Vec3& hit);
 		void   flipX();

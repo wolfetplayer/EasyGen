@@ -954,6 +954,32 @@ namespace easygen
 		m_dirty = true;
 	}
 
+	std::size_t Terrain::brushCount(bool includeExcluded) const
+	{
+		if (!valid())
+		{
+			return 0;
+		}
+		const std::size_t total = static_cast<std::size_t>(m_cellsX) * static_cast<std::size_t>(m_cellsY) * 2;
+		if (includeExcluded)
+		{
+			return total;
+		}
+		std::size_t excluded = 0;
+		for (const std::uint8_t flags : m_faceFlags)
+		{
+			if ((flags & 0x02u) != 0)
+			{
+				++excluded;
+			}
+			if ((flags & 0x04u) != 0)
+			{
+				++excluded;
+			}
+		}
+		return total - excluded;
+	}
+
 	bool Terrain::swapDiagonalAt(const Vec3& hit)
 	{
 		int cellX = 0;

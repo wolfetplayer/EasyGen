@@ -1683,7 +1683,7 @@ namespace
 		app.status = app.writeMaterialFiles
 			? "Exported terrain map, alphamap and shader: " + path
 			: "Exported terrain-only map: " + path;
-		std::cout << "Exported " << path << " (" << app.terrain.cellsX() * app.terrain.cellsY() * 2 << " terrain brushes)\n";
+		std::cout << "Exported " << path << " (" << app.terrain.brushCount(app.exportAllTriangles) << " terrain brushes)\n";
 	}
 
 	void applyTerrainSize(AppState& app)
@@ -3696,6 +3696,14 @@ namespace
 					ImGui::Checkbox("Enable breath (Q3TA)", &app.exportEnableBreath);
 					ImGui::SameLine();
 					ImGui::Checkbox("Enable dust (Q3TA)", &app.exportEnableDust);
+					const std::size_t totalBrushes = app.terrain.brushCount(true);
+					const std::size_t exportedBrushes = app.terrain.brushCount(app.exportAllTriangles);
+					ImGui::Text("Terrain brushes: %zu", exportedBrushes);
+					if (exportedBrushes != totalBrushes)
+					{
+						ImGui::SameLine();
+						ImGui::TextDisabled("(%zu total, %zu excluded)", totalBrushes, totalBrushes - exportedBrushes);
+					}
 					ImGui::InputText("Side shader", app.exportSideShader, sizeof(app.exportSideShader));
 					ImGui::InputText("Grid size", app.exportGridsize, sizeof(app.exportGridsize));
 					ImGui::InputText("Sky shader", app.exportSkyShader, sizeof(app.exportSkyShader));
@@ -4002,6 +4010,21 @@ namespace
 		{
 			app.openHelp = true;
 		}
+		ImGui::SameLine(0.0f, 16.0f);
+		ImGui::Text("Terrain: %zu brushes", app.terrain.brushCount(true));
+		if (ImGui::IsItemHovered())
+		{
+			const std::size_t total = app.terrain.brushCount(true);
+			const std::size_t exported = app.terrain.brushCount(false);
+			if (exported != total)
+			{
+				ImGui::SetTooltip("%zu triangles total, %zu excluded, %zu exported", total, total - exported, exported);
+			}
+			else
+			{
+				ImGui::SetTooltip("%zu triangles (2 per cell), 1 brush each on export", total);
+			}
+		}
 		ImGui::End();
 
 		ImGui::SetNextWindowPos(ImVec2(0.0f, contentTop));
@@ -4090,6 +4113,16 @@ namespace
 		ImGui::SeparatorText("Terrain");
 		ImGui::Text("Grid: %d x %d  Height: %.1f .. %.1f", app.terrain.cellsX(), app.terrain.cellsY(), app.terrain.minHeight(), app.terrain.maxHeight());
 		ImGui::Text("Cell size: %.1f x %.1f", app.terrain.cellWidth(), app.terrain.cellHeight());
+		const std::size_t totalBrushes = app.terrain.brushCount(true);
+		const std::size_t excludedBrushes = totalBrushes - app.terrain.brushCount(false);
+		if (excludedBrushes > 0)
+		{
+			ImGui::Text("Brushes: %zu total (%zu excluded, %zu exported)", totalBrushes, excludedBrushes, totalBrushes - excludedBrushes);
+		}
+		else
+		{
+			ImGui::Text("Brushes: %zu", totalBrushes);
+		}
 		ImGui::SeparatorText("Terrain size");
 		ImGui::TextDisabled("Ctrl+Click a slider to type an exact value.");
 		const auto terrainFloatSlider = [&](const char* label, float* value, float minValue, float maxValue, const char* format, ImGuiSliderFlags flags = 0) {

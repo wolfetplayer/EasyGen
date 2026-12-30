@@ -471,6 +471,8 @@ namespace
 		terrain.setTriangleExcluded(0, 0, 0, true);
 		check(terrain.faceInverted(0, 0), "terrain swap diagonal", __LINE__);
 		check(terrain.triangleExcluded(0, 0, 0), "terrain exclude triangle", __LINE__);
+		check(terrain.brushCount(false) == 7, "terrain brush count exported", __LINE__);
+		check(terrain.brushCount(true) == 8, "terrain brush count all", __LINE__);
 
 		easygen::Terrain flipped = terrain;
 		flipped.flipX();
@@ -748,6 +750,8 @@ namespace
 		triangleOptions.exportAllTriangles = true;
 		check(easygen::exportTerrainMap(excluded, trianglePath.string(), triangleOptions, error), "triangle export all", __LINE__);
 		check(easygen::parseMapFile(trianglePath).entities[1].brushes.size() == 8, "triangle export all", __LINE__);
+		check(excluded.brushCount(false) == 7, "terrain brush count excludes", __LINE__);
+		check(excluded.brushCount(true) == 8, "terrain brush count includes", __LINE__);
 		std::filesystem::remove(trianglePath);
 		std::filesystem::remove(path);
 		std::filesystem::remove(insertPath);
