@@ -66,7 +66,7 @@ build/mingw-debug/cli/easygen-cli.exe mesh path/to/map.map
 ## Features
 
 - Reference map viewer with brush and patch geometry, texture lookup from loose files and `.pk3` archives
-- Terrain sculpting, painting, modifiers, heightmap import/export, and PCX alphamaps
+- Terrain sculpting (Raise, Lower, Smooth, Flatten, Noise, Terrace, Set Height, Inflate/Pinch, Erosion, Ridge/Carve), height/slope masks, soft-edged painting, brush presets, modifiers, heightmap import/export, and PCX alphamaps
 - Non-destructive modifier stack with live preview and erosion
 - Up to 256 terrain layers with posterization and a thumbnail texture browser
 - MD3 model loading, placement, rendering, and `misc_model` export
@@ -80,14 +80,18 @@ Preferences are stored in `%APPDATA%\EasyGen\preferences.txt`. If that location 
 
 ## Controls
 
-- `WASD` / arrows: fly
+- `WASD` / arrows: fly (cursor over viewport)
 - `Q` / `E` or `PageUp` / `PageDown`: down / up
 - Right-drag: look
 - Middle-drag: pan
 - Wheel: forward / back
 - `Shift`: faster, `Ctrl`: slower
 - Left-drag: sculpt or paint
-- `Ctrl+Z` / `Ctrl+Y`: undo / redo
+- Hold `Ctrl` while sculpting: temporarily invert Raise/Lower, Inflate/Pinch, or Ridge/Carve
+- `X`: toggle brush invert
+- `Shift+Wheel`: brush radius
+- `Ctrl+Wheel`: brush strength (Sculpt)
+- `Ctrl+Z` / `Ctrl+Y`: undo / redo (hold to repeat)
 - `Ctrl+S`: save project
 - `Ctrl+O`: open project
 - `Ctrl+N`: new project

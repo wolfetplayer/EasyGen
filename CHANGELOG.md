@@ -2,8 +2,24 @@
 
 ## Unreleased
 
+### Sculpting
+
+- Added a **Noise** brush that adds deterministic rough detail with the active radius, strength, falloff, symmetry, and height mask.
+- Added **Terrace**, **Set Height**, **Inflate/Pinch**, **Erosion**, and **Ridge/Carve** brushes.
+- Added a slope mask so sculpt brushes can be limited to a configurable slope range.
+- Added soft-edged layer painting using deterministic edge dithering.
+- Sculpt and paint strokes are now interpolated between mouse positions, so fast drags no longer leave gaps.
+- Added a brush stabilizer to smooth cursor movement while dragging.
+- Added `X` to toggle brush invert and holding `Ctrl` while sculpting to temporarily invert Raise/Lower, Inflate/Pinch, and Ridge/Carve.
+- Added brush presets and persisted all brush settings in preferences.
+- Sculpting no longer copies the full heightmap for Raise, Lower, and Noise strokes, and Smooth/Flatten only copy the affected region.
+- Brush radius can now be adjusted up to 8192 with a logarithmic slider; `Shift+Wheel` changes radius and `Ctrl+Wheel` changes sculpt strength from the viewport.
+
 ### Fixes
 
+- Viewport flight keys and mouse wheel now only affect the viewport when the cursor is over it; viewport actions also clear ImGui focus so WASD/arrows no longer type into fields or trigger UI navigation.
+- Disabled ImGui keyboard navigation to prevent arrow keys from switching tabs or changing focused controls.
+- Holding `Ctrl+Z`, `Ctrl+Shift+Z`, or `Ctrl+Y` now repeats undo/redo.
 - Loading a reference map into an already-open project no longer resets the project terrain, camera, export settings, or saved model placement.
 - Reference maps whose stored path no longer exists are now looked up next to the project file and in its `maps` folders, so projects moved between machines can find them automatically.
 

@@ -102,6 +102,23 @@ namespace
 		std::unordered_map<std::string, GLuint> thumbnails;
 	};
 
+	enum BrushToolIndex
+	{
+		BrushRaise = 0,
+		BrushLower = 1,
+		BrushSmooth = 2,
+		BrushFlatten = 3,
+		BrushPaint = 4,
+		BrushSwapDiagonal = 5,
+		BrushExcludeTriangle = 6,
+		BrushNoise = 7,
+		BrushTerrace = 8,
+		BrushSetHeight = 9,
+		BrushInflatePinch = 10,
+		BrushErosion = 11,
+		BrushRidgeCarve = 12
+	};
+
 	struct AppState
 	{
 		SDL_Window*                       window = nullptr;
@@ -128,6 +145,17 @@ namespace
 		bool                              brushMaskHeight = false;
 		float                             brushMaskMin = 0.0f;
 		float                             brushMaskMax = 1024.0f;
+		bool                              brushMaskSlope = false;
+		float                             brushSlopeMin = 0.0f;
+		float                             brushSlopeMax = 90.0f;
+		float                             brushTerraceStep = 32.0f;
+		float                             paintSoftness = 0.0f;
+		float                             brushStabilizer = 0.0f;
+		int                               brushPresetIndex = 0;
+		easygen::Vec3                     lastBrushHit;
+		bool                              hasLastBrushHit = false;
+		easygen::Vec3                     brushSmoothHit;
+		bool                              hasBrushSmoothHit = false;
 		float                             flySpeed = 900.0f;
 		easygen::TerrainMaterial          material = easygen::defaultTerrainMaterial();
 		int                               activeLayer = 0;
@@ -191,6 +219,11 @@ namespace
 		bool                              playerCamera = false;
 		float                             playerHeight = 64.0f;
 		int                               undoLimit = 32;
+		float                             undoHoldTimer = 0.0f;
+		float                             undoRepeatTimer = 0.0f;
+		float                             redoHoldTimer = 0.0f;
+		float                             redoRepeatTimer = 0.0f;
+		bool                              undoRepeatIsRedo = false;
 		bool                              openPreferences = false;
 		TextureBrowserState               textureBrowser;
 		int                               activeTool = 0;
@@ -980,10 +1013,11 @@ namespace
 		app.referenceWireframe = settings.referenceWireframe;
 		app.hideUtility = settings.hideUtility;
 		app.referenceOpacity = settings.referenceOpacity;
-		app.brushRadius = settings.brushRadius;
-		app.brushStrength = settings.brushStrength;
+		app.brushRadius = std::clamp(settings.brushRadius, 16.0f, 8192.0f);
+		app.brushStrength = std::clamp(settings.brushStrength, 0.1f, 8.0f);
+		app.brushPresetIndex = 0;
 		app.flySpeed = settings.flySpeed;
-		app.sculptTool = std::clamp(settings.sculptTool, 0, 6);
+		app.sculptTool = std::clamp(settings.sculptTool, 0, 12);
 		app.textureScale = settings.textureScale;
 		app.heightmapMin = settings.heightmapMin;
 		app.heightmapMax = settings.heightmapMax;
@@ -992,6 +1026,8 @@ namespace
 		app.camera.pitch = settings.cameraPitch;
 		app.camera.fovY = settings.cameraFov;
 		app.strokeActive = false;
+		app.hasLastBrushHit = false;
+		app.hasBrushSmoothHit = false;
 		app.modifierStack.clear();
 		for (const easygen::Project::Modifier& stored : project.modifiers)
 		{
@@ -1206,20 +1242,11 @@ namespace
 		app.projectHasSavedModels = false;
 		app.dirty = false;
 		app.strokeActive = false;
+		app.hasLastBrushHit = false;
+		app.hasBrushSmoothHit = false;
 		app.autosaveTimer = 0.0;
 		app.undoStack.clear();
 		app.redoStack.clear();
-		app.sculptTool = 0;
-		app.brushRadius = 128.0f;
-		app.brushStrength = 2.0f;
-		app.brushFalloff = 2.0f;
-		app.brushInvert = false;
-		app.flattenUseCursorHeight = true;
-		app.flattenHeight = 0.0f;
-		app.brushSymmetry = 0;
-		app.brushMaskHeight = false;
-		app.brushMaskMin = 0.0f;
-		app.brushMaskMax = 1024.0f;
 		app.flySpeed = 900.0f;
 		app.textureScale = 256.0f;
 		app.texturedPreview = true;
@@ -2008,6 +2035,24 @@ namespace
 			else if (key == "recent") app.recentProjects.push_back(value);
 			else if (key == "theme") app.theme = std::clamp(std::atoi(value.c_str()), 0, 3);
 			else if (key == "uiScale") app.uiScale = std::clamp(static_cast<float>(std::atof(value.c_str())), 0.75f, 2.0f);
+			else if (key == "sculptTool") app.sculptTool = std::clamp(std::atoi(value.c_str()), 0, 12);
+			else if (key == "brushRadius") app.brushRadius = std::clamp(static_cast<float>(std::atof(value.c_str())), 16.0f, 8192.0f);
+			else if (key == "brushStrength") app.brushStrength = std::clamp(static_cast<float>(std::atof(value.c_str())), 0.1f, 8.0f);
+			else if (key == "brushFalloff") app.brushFalloff = std::clamp(static_cast<float>(std::atof(value.c_str())), 0.25f, 4.0f);
+			else if (key == "brushInvert") app.brushInvert = std::atoi(value.c_str()) != 0;
+			else if (key == "flattenUseCursorHeight") app.flattenUseCursorHeight = std::atoi(value.c_str()) != 0;
+			else if (key == "flattenHeight") app.flattenHeight = static_cast<float>(std::atof(value.c_str()));
+			else if (key == "brushSymmetry") app.brushSymmetry = std::clamp(std::atoi(value.c_str()), 0, 3);
+			else if (key == "brushMaskHeight") app.brushMaskHeight = std::atoi(value.c_str()) != 0;
+			else if (key == "brushMaskMin") app.brushMaskMin = std::clamp(static_cast<float>(std::atof(value.c_str())), -65536.0f, 65536.0f);
+			else if (key == "brushMaskMax") app.brushMaskMax = std::clamp(static_cast<float>(std::atof(value.c_str())), -65536.0f, 65536.0f);
+			else if (key == "brushMaskSlope") app.brushMaskSlope = std::atoi(value.c_str()) != 0;
+			else if (key == "brushSlopeMin") app.brushSlopeMin = std::clamp(static_cast<float>(std::atof(value.c_str())), 0.0f, 90.0f);
+			else if (key == "brushSlopeMax") app.brushSlopeMax = std::clamp(static_cast<float>(std::atof(value.c_str())), 0.0f, 90.0f);
+			else if (key == "brushTerraceStep") app.brushTerraceStep = std::clamp(static_cast<float>(std::atof(value.c_str())), 1.0f, 2048.0f);
+			else if (key == "paintSoftness") app.paintSoftness = std::clamp(static_cast<float>(std::atof(value.c_str())), 0.0f, 1.0f);
+			else if (key == "brushStabilizer") app.brushStabilizer = std::clamp(static_cast<float>(std::atof(value.c_str())), 0.0f, 0.95f);
+			else if (key == "brushPreset") app.brushPresetIndex = std::clamp(std::atoi(value.c_str()), 0, 5);
 		}
 		if (app.recentProjects.size() > 10)
 		{
@@ -2056,6 +2101,24 @@ namespace
 		}
 		file << "theme=" << app.theme << '\n';
 		file << "uiScale=" << app.uiScale << '\n';
+		file << "sculptTool=" << app.sculptTool << '\n';
+		file << "brushRadius=" << app.brushRadius << '\n';
+		file << "brushStrength=" << app.brushStrength << '\n';
+		file << "brushFalloff=" << app.brushFalloff << '\n';
+		file << "brushInvert=" << (app.brushInvert ? 1 : 0) << '\n';
+		file << "flattenUseCursorHeight=" << (app.flattenUseCursorHeight ? 1 : 0) << '\n';
+		file << "flattenHeight=" << app.flattenHeight << '\n';
+		file << "brushSymmetry=" << app.brushSymmetry << '\n';
+		file << "brushMaskHeight=" << (app.brushMaskHeight ? 1 : 0) << '\n';
+		file << "brushMaskMin=" << app.brushMaskMin << '\n';
+		file << "brushMaskMax=" << app.brushMaskMax << '\n';
+		file << "brushMaskSlope=" << (app.brushMaskSlope ? 1 : 0) << '\n';
+		file << "brushSlopeMin=" << app.brushSlopeMin << '\n';
+		file << "brushSlopeMax=" << app.brushSlopeMax << '\n';
+		file << "brushTerraceStep=" << app.brushTerraceStep << '\n';
+		file << "paintSoftness=" << app.paintSoftness << '\n';
+		file << "brushStabilizer=" << app.brushStabilizer << '\n';
+		file << "brushPreset=" << app.brushPresetIndex << '\n';
 	}
 
 	void applyTheme(AppState& app)
@@ -3074,13 +3137,115 @@ namespace
 		glColor3f(1.0f, 1.0f, 1.0f);
 	}
 
+	bool isSculptBrush(int tool)
+	{
+		return tool != BrushSwapDiagonal && tool != BrushExcludeTriangle;
+	}
+
+	bool toolSupportsInvert(int tool)
+	{
+		return tool == BrushRaise || tool == BrushLower || tool == BrushInflatePinch || tool == BrushRidgeCarve;
+	}
+
+	easygen::SculptTool sculptToolFromIndex(int index, bool invert)
+	{
+		switch (index)
+		{
+		case BrushRaise: return invert ? easygen::SculptTool::Lower : easygen::SculptTool::Raise;
+		case BrushLower: return invert ? easygen::SculptTool::Raise : easygen::SculptTool::Lower;
+		case BrushSmooth: return easygen::SculptTool::Smooth;
+		case BrushFlatten: return easygen::SculptTool::Flatten;
+		case BrushNoise: return easygen::SculptTool::Noise;
+		case BrushTerrace: return easygen::SculptTool::Terrace;
+		case BrushSetHeight: return easygen::SculptTool::SetHeight;
+		case BrushInflatePinch: return invert ? easygen::SculptTool::Pinch : easygen::SculptTool::Inflate;
+		case BrushErosion: return easygen::SculptTool::Erosion;
+		case BrushRidgeCarve: return invert ? easygen::SculptTool::Carve : easygen::SculptTool::Ridge;
+		default: return easygen::SculptTool::Raise;
+		}
+	}
+
+	struct BrushPreset
+	{
+		float radius;
+		float strength;
+		float falloff;
+	};
+
+	const BrushPreset kBrushPresets[] = {
+		{ 64.0f, 1.5f, 2.0f },
+		{ 256.0f, 2.0f, 2.0f },
+		{ 1024.0f, 2.0f, 1.5f },
+		{ 512.0f, 1.0f, 3.0f },
+		{ 128.0f, 4.0f, 0.75f }
+	};
+
+	void applyBrushAt(AppState& app, const easygen::Vec3& hit, double dt, bool temporaryInvert = false)
+	{
+		easygen::Vec3 hits[4];
+		int hitCount = 1;
+		hits[0] = hit;
+		const double centerX = (app.terrain.minX() + app.terrain.maxX()) * 0.5;
+		const double centerY = (app.terrain.minY() + app.terrain.maxY()) * 0.5;
+		auto addHit = [&](const easygen::Vec3& candidate) {
+			for (int i = 0; i < hitCount; ++i)
+			{
+				if (std::fabs(hits[i].x - candidate.x) < 1e-6 && std::fabs(hits[i].y - candidate.y) < 1e-6)
+				{
+					return;
+				}
+			}
+			if (hitCount < 4)
+			{
+				hits[hitCount++] = candidate;
+			}
+		};
+		if ((app.brushSymmetry & 1) != 0)
+		{
+			addHit({ 2.0 * centerX - hit.x, hit.y, hit.z });
+		}
+		if ((app.brushSymmetry & 2) != 0)
+		{
+			addHit({ hit.x, 2.0 * centerY - hit.y, hit.z });
+		}
+		if ((app.brushSymmetry & 3) == 3)
+		{
+			addHit({ 2.0 * centerX - hit.x, 2.0 * centerY - hit.y, hit.z });
+		}
+		for (int i = 0; i < hitCount; ++i)
+		{
+			if (app.sculptTool == BrushPaint)
+			{
+				app.terrain.paintLayer(hits[i], app.brushRadius, app.activeLayer, app.paintSoftness);
+				continue;
+			}
+			app.terrain.sculpt(
+				hits[i],
+				app.brushRadius,
+				app.brushStrength,
+				sculptToolFromIndex(app.sculptTool, app.brushInvert != temporaryInvert),
+				dt,
+				app.flattenHeight,
+				!app.flattenUseCursorHeight,
+				app.brushFalloff,
+				app.brushMaskHeight,
+				app.brushMaskMin,
+				app.brushMaskMax,
+				app.brushTerraceStep,
+				app.brushMaskSlope,
+				app.brushSlopeMin,
+				app.brushSlopeMax);
+		}
+	}
+
 	void drawBrushCursor(const AppState& app)
 	{
-		if (!app.cursorTerrainValid || (app.activeTool != 1 && app.activeTool != 2) || app.sculptTool >= 5)
+		if (!app.cursorTerrainValid || (app.activeTool != 1 && app.activeTool != 2) ||
+		    app.sculptTool == BrushSwapDiagonal || app.sculptTool == BrushExcludeTriangle)
 		{
 			return;
 		}
-		if (app.sculptTool == 4)
+		if (app.sculptTool == BrushPaint)
 		{
 			if (app.activeLayer >= 0 && app.activeLayer < static_cast<int>(app.material.layers.size()))
 			{
@@ -3146,7 +3311,7 @@ namespace
 			}
 			glEnd();
 		}
-		if (app.sculptTool < 4)
+		if (isSculptBrush(app.sculptTool) && app.sculptTool != BrushPaint)
 		{
 			glLineWidth(1.0f);
 			for (int hitIndex = 0; hitIndex < hitCount; ++hitIndex)
@@ -3274,7 +3439,7 @@ namespace
 	void handleViewportInput(AppState& app, const ImGuiIO& io)
 	{
 		const double dt = easygen::clamp(static_cast<double>(io.DeltaTime), 0.0, 0.1);
-		if (!io.WantTextInput)
+		if (!io.WantCaptureMouse)
 		{
 			double forwardInput = 0.0;
 			double rightInput = 0.0;
@@ -3358,7 +3523,20 @@ namespace
 		}
 		if (io.MouseWheel != 0.0f)
 		{
-			if (app.activeTool == 3 && io.KeyShift)
+			if ((app.activeTool == 1 || app.activeTool == 2) && io.KeyShift)
+			{
+				app.brushRadius = std::clamp(
+					app.brushRadius * static_cast<float>(std::pow(1.15, static_cast<double>(io.MouseWheel))),
+					16.0f,
+					8192.0f);
+				app.brushPresetIndex = 0;
+			}
+			else if (app.activeTool == 1 && io.KeyCtrl)
+			{
+				app.brushStrength = std::clamp(app.brushStrength + io.MouseWheel * 0.25f, 0.1f, 8.0f);
+				app.brushPresetIndex = 0;
+			}
+			else if (app.activeTool == 3 && io.KeyShift)
 			{
 				app.modifier.radius = std::max(1.0, app.modifier.radius + io.MouseWheel * std::max(8.0, app.modifier.radius * 0.1));
 				modifierEdited(app);
@@ -3389,12 +3567,14 @@ namespace
 			easygen::Vec3 hit;
 			if (computeRay(app, io, ray) && app.terrain.raycast(ray, hit))
 			{
-				if (app.sculptTool >= 5)
+				if (app.sculptTool == BrushSwapDiagonal || app.sculptTool == BrushExcludeTriangle)
 				{
+					app.hasLastBrushHit = false;
+					app.hasBrushSmoothHit = false;
 					if (io.MouseClicked[0])
 					{
 						pushUndo(app);
-						if (app.sculptTool == 5)
+						if (app.sculptTool == BrushSwapDiagonal)
 						{
 							app.terrain.swapDiagonalAt(hit);
 						}
@@ -3413,69 +3593,61 @@ namespace
 					{
 						pushUndo(app);
 						app.strokeActive = true;
+						app.brushSmoothHit = hit;
+						app.hasBrushSmoothHit = true;
+						app.lastBrushHit = hit;
+						app.hasLastBrushHit = true;
+						applyBrushAt(app, hit, dt, io.KeyCtrl);
 					}
-					easygen::Vec3 hits[4];
-					int hitCount = 1;
-					hits[0] = hit;
-					const double centerX = (app.terrain.minX() + app.terrain.maxX()) * 0.5;
-					const double centerY = (app.terrain.minY() + app.terrain.maxY()) * 0.5;
-					auto addHit = [&](const easygen::Vec3& candidate) {
-						for (int i = 0; i < hitCount; ++i)
+					else
+					{
+						easygen::Vec3 target = hit;
+						if (app.brushStabilizer > 0.0f && app.hasBrushSmoothHit)
 						{
-							if (std::fabs(hits[i].x - candidate.x) < 1e-6 && std::fabs(hits[i].y - candidate.y) < 1e-6)
-							{
-								return;
-							}
-						}
-						if (hitCount < 4)
-						{
-							hits[hitCount++] = candidate;
-						}
-					};
-					if ((app.brushSymmetry & 1) != 0)
-					{
-						addHit({ 2.0 * centerX - hit.x, hit.y, hit.z });
-					}
-					if ((app.brushSymmetry & 2) != 0)
-					{
-						addHit({ hit.x, 2.0 * centerY - hit.y, hit.z });
-					}
-					if ((app.brushSymmetry & 3) == 3)
-					{
-						addHit({ 2.0 * centerX - hit.x, 2.0 * centerY - hit.y, hit.z });
-					}
-					for (int i = 0; i < hitCount; ++i)
-					{
-						if (app.sculptTool == 4)
-						{
-							app.terrain.paintLayer(hits[i], app.brushRadius, app.activeLayer);
+							const double factor = 1.0 - std::clamp(static_cast<double>(app.brushStabilizer), 0.0, 0.95);
+							app.brushSmoothHit.x += (hit.x - app.brushSmoothHit.x) * factor;
+							app.brushSmoothHit.y += (hit.y - app.brushSmoothHit.y) * factor;
+							app.brushSmoothHit.z += (hit.z - app.brushSmoothHit.z) * factor;
+							target = app.brushSmoothHit;
 						}
 						else
 						{
-							int effectiveTool = app.sculptTool;
-							if (app.brushInvert)
-							{
-								if (effectiveTool == 0) effectiveTool = 1;
-								else if (effectiveTool == 1) effectiveTool = 0;
-							}
-							app.terrain.sculpt(
-								hits[i],
-								app.brushRadius,
-								app.brushStrength,
-								static_cast<easygen::SculptTool>(effectiveTool),
-								io.DeltaTime,
-								app.flattenHeight,
-								!app.flattenUseCursorHeight,
-								app.brushFalloff,
-								app.brushMaskHeight,
-								app.brushMaskMin,
-								app.brushMaskMax);
+							app.brushSmoothHit = hit;
+							app.hasBrushSmoothHit = true;
 						}
+						int steps = 1;
+						if (app.hasLastBrushHit)
+						{
+							const double dx = target.x - app.lastBrushHit.x;
+							const double dy = target.y - app.lastBrushHit.y;
+							const double dz = target.z - app.lastBrushHit.z;
+							const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+							const double spacing = std::max(1.0, static_cast<double>(app.brushRadius) * 0.25);
+							steps = std::clamp(static_cast<int>(std::ceil(distance / spacing)), 1, 64);
+						}
+						const easygen::Vec3 start = app.hasLastBrushHit ? app.lastBrushHit : target;
+						for (int step = 1; step <= steps; ++step)
+						{
+							const double t = static_cast<double>(step) / static_cast<double>(steps);
+							const easygen::Vec3 point{
+								start.x + (target.x - start.x) * t,
+								start.y + (target.y - start.y) * t,
+								start.z + (target.z - start.z) * t
+							};
+							applyBrushAt(app, point, dt / static_cast<double>(steps), io.KeyCtrl);
+						}
+						app.lastBrushHit = target;
+						app.hasLastBrushHit = true;
 					}
 					app.modifierPreviewDirty = true;
 					app.dirty = true;
 					updateWindowTitle(app);
 				}
+			}
+			else if (app.strokeActive)
+			{
+				app.hasLastBrushHit = false;
+				app.hasBrushSmoothHit = false;
 			}
 		}
 		if (io.MouseDown[0] && !io.MouseDown[1] && !io.MouseDown[2] && app.activeTool == 3 && app.terrain.valid())
@@ -3495,26 +3667,74 @@ namespace
 		if (!io.MouseDown[0])
 		{
 			app.strokeActive = false;
+			app.hasLastBrushHit = false;
+			app.hasBrushSmoothHit = false;
 		}
+	}
+
+	void resetShortcutRepeat(AppState& app)
+	{
+		app.undoHoldTimer = 0.0f;
+		app.undoRepeatTimer = 0.0f;
+		app.redoHoldTimer = 0.0f;
+		app.redoRepeatTimer = 0.0f;
+	}
+
+	bool shortcutKeyRepeated(ImGuiKey key, float deltaSeconds, float& holdTimer, float& repeatTimer)
+	{
+		if (ImGui::IsKeyPressed(key, false))
+		{
+			holdTimer = 0.0f;
+			repeatTimer = 0.0f;
+			return true;
+		}
+		if (!ImGui::IsKeyDown(key))
+		{
+			holdTimer = 0.0f;
+			repeatTimer = 0.0f;
+			return false;
+		}
+		holdTimer += deltaSeconds;
+		if (holdTimer < 0.35f)
+		{
+			return false;
+		}
+		repeatTimer += deltaSeconds;
+		if (repeatTimer < 0.06f)
+		{
+			return false;
+		}
+		repeatTimer -= 0.06f;
+		return true;
 	}
 
 	void handleShortcuts(AppState& app, const ImGuiIO& io)
 	{
 		if (io.WantTextInput || ImGui::IsAnyItemActive() || io.MouseDown[0])
 		{
+			resetShortcutRepeat(app);
 			return;
 		}
 		if (ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
 		{
+			resetShortcutRepeat(app);
 			return;
 		}
 		if (ImGui::IsKeyPressed(ImGuiKey_F1, false))
 		{
+			resetShortcutRepeat(app);
 			app.openHelp = true;
+			return;
+		}
+		if (app.activeTool == 1 && toolSupportsInvert(app.sculptTool) && ImGui::IsKeyPressed(ImGuiKey_X, false))
+		{
+			app.brushInvert = !app.brushInvert;
+			app.status = app.brushInvert ? "Brush invert on" : "Brush invert off";
 			return;
 		}
 		if (!io.KeyCtrl)
 		{
+			resetShortcutRepeat(app);
 			return;
 		}
 		if (ImGui::IsKeyPressed(ImGuiKey_N, false))
@@ -3523,10 +3743,14 @@ namespace
 			{
 				newProject(app);
 			}
+			resetShortcutRepeat(app);
+			return;
 		}
 		else if (ImGui::IsKeyPressed(ImGuiKey_O, false))
 		{
 			openProject(app);
+			resetShortcutRepeat(app);
+			return;
 		}
 		else if (ImGui::IsKeyPressed(ImGuiKey_S, false))
 		{
@@ -3538,10 +3762,18 @@ namespace
 			{
 				saveProjectInteractive(app);
 			}
+			resetShortcutRepeat(app);
+			return;
 		}
-		else if (ImGui::IsKeyPressed(ImGuiKey_Z, false))
+		const float dt = std::clamp(io.DeltaTime, 0.0f, 0.1f);
+		const bool undoPressed = ImGui::IsKeyPressed(ImGuiKey_Z, false);
+		if (shortcutKeyRepeated(ImGuiKey_Z, dt, app.undoHoldTimer, app.undoRepeatTimer))
 		{
-			if (io.KeyShift)
+			if (undoPressed)
+			{
+				app.undoRepeatIsRedo = io.KeyShift;
+			}
+			if (app.undoRepeatIsRedo)
 			{
 				redo(app);
 			}
@@ -3550,7 +3782,7 @@ namespace
 				undo(app);
 			}
 		}
-		else if (ImGui::IsKeyPressed(ImGuiKey_Y, false))
+		if (shortcutKeyRepeated(ImGuiKey_Y, dt, app.redoHoldTimer, app.redoRepeatTimer))
 		{
 			redo(app);
 		}
@@ -3931,19 +4163,24 @@ namespace
 		{
 			ImGui::TextUnformatted(
 				"Viewport\n"
-				"  WASD / arrows: fly\n"
+				"  WASD / arrows: fly (cursor over viewport)\n"
 				"  Q / E or PageUp / PageDown: down / up\n"
 				"  Right-drag: look\n"
 				"  Middle-drag: pan\n"
 				"  Wheel: forward / back\n"
 				"  Shift: faster, Ctrl: slower\n"
-				"  Left-drag: sculpt or paint\n\n"
+				"  Left-drag: sculpt or paint\n"
+				"  Hold Ctrl while sculpting: temporarily invert\n"
+				"  X: toggle brush invert\n"
+				"  Shift+Wheel: brush radius\n"
+				"  Ctrl+Wheel: brush strength (Sculpt)\n"
+				"  Height/Slope mask: restrict brush to matching terrain\n\n"
 				"Modifiers\n"
 				"  Left-click/drag on terrain: place active modifier\n"
 				"  Shift+Wheel: radius\n"
 				"  Ctrl+Wheel: height\n\n"
 				"Session\n"
-				"  Ctrl+Z / Ctrl+Y: undo / redo\n"
+				"  Ctrl+Z / Ctrl+Y: undo / redo (hold to repeat)\n"
 				"  Ctrl+S: save project\n"
 				"  Ctrl+O: open project\n"
 				"  Ctrl+N: new project\n"
@@ -4143,13 +4380,13 @@ namespace
 			if (ImGui::Selectable(toolNames[i], app.activeTool == i, 0, ImVec2(0.0f, 28.0f * uiScale)))
 			{
 				app.activeTool = i;
-				if (i == 1 && app.sculptTool == 4)
+				if (i == 1 && app.sculptTool == BrushPaint)
 				{
 					app.sculptTool = 0;
 				}
 				if (i == 2)
 				{
-					app.sculptTool = 4;
+					app.sculptTool = BrushPaint;
 				}
 			}
 		}
@@ -4334,34 +4571,63 @@ namespace
 		ImGui::SeparatorText(app.activeTool == 1 ? "Sculpt" : "Paint");
 		if (app.activeTool == 1)
 		{
-			ImGui::Combo("Tool", &app.sculptTool, "Raise\0Lower\0Smooth\0Flatten\0Paint Layer\0Swap Diagonal\0Exclude Triangle\0");
-			if (app.sculptTool == 4)
+			ImGui::Combo("Tool", &app.sculptTool, "Raise\0Lower\0Smooth\0Flatten\0Paint Layer\0Swap Diagonal\0Exclude Triangle\0Noise\0Terrace\0Set Height\0Inflate/Pinch\0Erosion\0Ridge/Carve\0");
+			if (app.sculptTool == BrushPaint)
 			{
 				app.activeTool = 2;
 			}
 		}
 		else
 		{
-			app.sculptTool = 4;
+			app.sculptTool = BrushPaint;
 			ImGui::TextUnformatted("Paint Layer");
 		}
-		if (app.sculptTool <= 4)
+		if (app.sculptTool != BrushSwapDiagonal && app.sculptTool != BrushExcludeTriangle)
 		{
-			ImGui::SliderFloat("Radius", &app.brushRadius, 16.0f, 1024.0f, "%.0f");
-		}
-		if (app.sculptTool < 4)
-		{
-			ImGui::SliderFloat("Strength", &app.brushStrength, 0.1f, 8.0f, "%.1f");
-			ImGui::SliderFloat("Falloff", &app.brushFalloff, 0.25f, 4.0f, "%.2f");
-			if (app.sculptTool <= 1)
+			if (ImGui::Combo("Preset", &app.brushPresetIndex, "Custom\0Fine Detail\0Medium\0Broad\0Soft\0Sharp\0"))
 			{
-				ImGui::Checkbox("Invert raise/lower", &app.brushInvert);
+				const int presetCount = static_cast<int>(sizeof(kBrushPresets) / sizeof(kBrushPresets[0]));
+				if (app.brushPresetIndex > 0 && app.brushPresetIndex <= presetCount)
+				{
+					const BrushPreset& preset = kBrushPresets[app.brushPresetIndex - 1];
+					app.brushRadius = preset.radius;
+					app.brushStrength = preset.strength;
+					app.brushFalloff = preset.falloff;
+				}
 			}
-			if (app.sculptTool == 3)
+			if (ImGui::SliderFloat("Radius", &app.brushRadius, 16.0f, 8192.0f, "%.0f", ImGuiSliderFlags_Logarithmic))
+			{
+				app.brushPresetIndex = 0;
+			}
+			ImGui::SliderFloat("Stabilizer", &app.brushStabilizer, 0.0f, 0.95f, "%.2f");
+		}
+		if (isSculptBrush(app.sculptTool) && app.sculptTool != BrushPaint)
+		{
+			if (ImGui::SliderFloat("Strength", &app.brushStrength, 0.1f, 8.0f, "%.1f"))
+			{
+				app.brushPresetIndex = 0;
+			}
+			if (ImGui::SliderFloat("Falloff", &app.brushFalloff, 0.25f, 4.0f, "%.2f"))
+			{
+				app.brushPresetIndex = 0;
+			}
+			if (app.sculptTool == BrushRaise || app.sculptTool == BrushLower || app.sculptTool == BrushRidgeCarve)
+			{
+				ImGui::Checkbox(app.sculptTool == BrushRidgeCarve ? "Carve (X)" : "Invert raise/lower (X)", &app.brushInvert);
+			}
+			if (app.sculptTool == BrushInflatePinch)
+			{
+				ImGui::Checkbox("Pinch instead of inflate (X)", &app.brushInvert);
+			}
+			if (toolSupportsInvert(app.sculptTool))
+			{
+				ImGui::TextDisabled("Hold Ctrl to temporarily invert");
+			}
+			if (app.sculptTool == BrushFlatten || app.sculptTool == BrushSetHeight)
 			{
 				ImGui::Checkbox("Use cursor height", &app.flattenUseCursorHeight);
 				ImGui::BeginDisabled(app.flattenUseCursorHeight);
-				ImGui::InputFloat("Flatten height", &app.flattenHeight, 8.0f, 32.0f, "%.1f");
+				ImGui::InputFloat(app.sculptTool == BrushSetHeight ? "Target height" : "Flatten height", &app.flattenHeight, 8.0f, 32.0f, "%.1f");
 				ImGui::EndDisabled();
 				if (ImGui::Button("Pick from Cursor") && app.cursorTerrainValid)
 				{
@@ -4369,12 +4635,26 @@ namespace
 					app.flattenUseCursorHeight = false;
 				}
 			}
+			if (app.sculptTool == BrushTerrace)
+			{
+				ImGui::SliderFloat("Terrace step", &app.brushTerraceStep, 1.0f, 2048.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
+			}
 			ImGui::Checkbox("Height mask", &app.brushMaskHeight);
 			if (app.brushMaskHeight)
 			{
 				ImGui::SliderFloat("Mask min", &app.brushMaskMin, -2048.0f, 4096.0f, "%.0f");
 				ImGui::SliderFloat("Mask max", &app.brushMaskMax, -2048.0f, 4096.0f, "%.0f");
 			}
+			ImGui::Checkbox("Slope mask", &app.brushMaskSlope);
+			if (app.brushMaskSlope)
+			{
+				ImGui::SliderFloat("Min slope", &app.brushSlopeMin, 0.0f, 90.0f, "%.0f deg");
+				ImGui::SliderFloat("Max slope", &app.brushSlopeMax, 0.0f, 90.0f, "%.0f deg");
+			}
+		}
+		if (app.sculptTool == BrushPaint)
+		{
+			ImGui::SliderFloat("Soft edge", &app.paintSoftness, 0.0f, 1.0f, "%.2f");
 		}
 		ImGui::Combo("Symmetry", &app.brushSymmetry, "None\0X\0Y\0X + Y\0");
 		}
@@ -4947,7 +5227,6 @@ int main(int argc, char** argv)
 	ImGui::CreateContext();
 	ImGuiIO& io = ImGui::GetIO();
 	io.IniFilename = nullptr;
-	io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 	applyTheme(app);
 	applyUiScale(app);
 	ImGui_ImplSDL2_InitForOpenGL(window, glContext);
@@ -5049,6 +5328,18 @@ int main(int argc, char** argv)
 		ImGui_ImplOpenGL2_NewFrame();
 		ImGui_ImplSDL2_NewFrame();
 		ImGui::NewFrame();
+		if (!io.WantCaptureMouse &&
+		    (io.MouseWheel != 0.0f || io.MouseClicked[0] || io.MouseClicked[1] || io.MouseClicked[2] ||
+		     ImGui::IsKeyDown(ImGuiKey_W) || ImGui::IsKeyDown(ImGuiKey_A) ||
+		     ImGui::IsKeyDown(ImGuiKey_S) || ImGui::IsKeyDown(ImGuiKey_D) ||
+		     ImGui::IsKeyDown(ImGuiKey_UpArrow) || ImGui::IsKeyDown(ImGuiKey_DownArrow) ||
+		     ImGui::IsKeyDown(ImGuiKey_LeftArrow) || ImGui::IsKeyDown(ImGuiKey_RightArrow) ||
+		     ImGui::IsKeyDown(ImGuiKey_Q) || ImGui::IsKeyDown(ImGuiKey_E) ||
+		     ImGui::IsKeyDown(ImGuiKey_PageUp) || ImGui::IsKeyDown(ImGuiKey_PageDown) ||
+		     ImGui::IsKeyDown(ImGuiKey_Space)))
+		{
+			ImGui::SetWindowFocus(nullptr);
+		}
 
 		handleShortcuts(app, io);
 		drawUI(app);

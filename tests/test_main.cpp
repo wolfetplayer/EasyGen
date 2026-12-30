@@ -180,6 +180,73 @@ namespace
 		flattened.reset(8, 8, 0.0, 0.0, 512.0, 512.0, 0.0);
 		flattened.sculpt(easygen::Vec3{ 256.0, 256.0, 0.0 }, 160.0, 20.0, easygen::SculptTool::Flatten, 0.1, 5.0, true, 2.0);
 		check(std::fabs(flattened.heightAt(4, 4) - 5.0) < 1e-6, "terrain flatten height", __LINE__);
+		easygen::Terrain noisy;
+		noisy.reset(8, 8, 0.0, 0.0, 512.0, 512.0, 0.0);
+		noisy.sculpt(easygen::Vec3{ 256.0, 256.0, 0.0 }, 160.0, 2.0, easygen::SculptTool::Noise, 0.1);
+		check(noisy.maxHeight() > 0.0 && noisy.minHeight() < 0.0, "terrain noise brush", __LINE__);
+		check(std::fabs(noisy.heightAt(0, 0)) < 1e-6, "terrain noise brush stays inside radius", __LINE__);
+		easygen::Terrain noisyAgain;
+		noisyAgain.reset(8, 8, 0.0, 0.0, 512.0, 512.0, 0.0);
+		noisyAgain.sculpt(easygen::Vec3{ 256.0, 256.0, 0.0 }, 160.0, 2.0, easygen::SculptTool::Noise, 0.1);
+		check(std::fabs(noisy.heightAt(4, 4) - noisyAgain.heightAt(4, 4)) < 1e-9, "terrain noise brush deterministic", __LINE__);
+		easygen::Terrain terraced;
+		terraced.reset(8, 8, 0.0, 0.0, 512.0, 512.0, 0.0);
+		terraced.setHeight(4, 4, 27.0);
+		terraced.sculpt(easygen::Vec3{ 256.0, 256.0, 0.0 }, 160.0, 20.0, easygen::SculptTool::Terrace, 0.1, 0.0, false, 2.0, false, 0.0, 0.0, 10.0);
+		check(std::fabs(terraced.heightAt(4, 4) - 30.0) < 1e-6, "terrain terrace brush", __LINE__);
+		easygen::Terrain setHeight;
+		setHeight.reset(8, 8, 0.0, 0.0, 512.0, 512.0, 0.0);
+		setHeight.sculpt(easygen::Vec3{ 256.0, 256.0, 0.0 }, 160.0, 2.0, easygen::SculptTool::SetHeight, 0.1, 50.0, true);
+		check(std::fabs(setHeight.heightAt(4, 4) - 50.0) < 1e-6, "terrain set height brush", __LINE__);
+		easygen::Terrain inflated;
+		inflated.reset(8, 8, 0.0, 0.0, 512.0, 512.0, 0.0);
+		inflated.sculpt(easygen::Vec3{ 256.0, 256.0, 0.0 }, 160.0, 2.0, easygen::SculptTool::Inflate, 0.1);
+		check(inflated.maxHeight() > 0.0, "terrain inflate brush", __LINE__);
+		easygen::Terrain pinched;
+		pinched.reset(8, 8, 0.0, 0.0, 512.0, 512.0, 0.0);
+		pinched.sculpt(easygen::Vec3{ 256.0, 256.0, 0.0 }, 160.0, 2.0, easygen::SculptTool::Pinch, 0.1);
+		check(pinched.minHeight() < 0.0, "terrain pinch brush", __LINE__);
+		easygen::Terrain erodedBrush;
+		erodedBrush.reset(8, 8, 0.0, 0.0, 512.0, 512.0, 0.0);
+		erodedBrush.setHeight(4, 4, 100.0);
+		erodedBrush.sculpt(easygen::Vec3{ 256.0, 256.0, 0.0 }, 160.0, 8.0, easygen::SculptTool::Erosion, 0.1);
+		check(erodedBrush.maxHeight() < 100.0, "terrain erosion brush", __LINE__);
+		easygen::Terrain ridge;
+		ridge.reset(8, 8, 0.0, 0.0, 512.0, 512.0, 0.0);
+		ridge.sculpt(easygen::Vec3{ 256.0, 256.0, 0.0 }, 160.0, 2.0, easygen::SculptTool::Ridge, 0.1);
+		check(ridge.maxHeight() > 0.0, "terrain ridge brush", __LINE__);
+		easygen::Terrain carve;
+		carve.reset(8, 8, 0.0, 0.0, 512.0, 512.0, 0.0);
+		carve.sculpt(easygen::Vec3{ 256.0, 256.0, 0.0 }, 160.0, 2.0, easygen::SculptTool::Carve, 0.1);
+		check(carve.minHeight() < 0.0, "terrain carve brush", __LINE__);
+		easygen::Terrain masked;
+		masked.reset(8, 8, 0.0, 0.0, 512.0, 512.0, 0.0);
+		masked.sculpt(easygen::Vec3{ 256.0, 256.0, 0.0 }, 160.0, 2.0, easygen::SculptTool::Raise, 0.1, 0.0, false, 2.0, false, 0.0, 0.0, 32.0, true, 45.0, 90.0);
+		check(masked.maxHeight() == 0.0, "terrain slope mask blocks flat ground", __LINE__);
+		masked.sculpt(easygen::Vec3{ 256.0, 256.0, 0.0 }, 160.0, 2.0, easygen::SculptTool::Raise, 0.1, 0.0, false, 2.0, false, 0.0, 0.0, 32.0, true, 0.0, 10.0);
+		check(masked.maxHeight() > 0.0, "terrain slope mask allows flat ground", __LINE__);
+		easygen::Terrain softPainted;
+		softPainted.reset(8, 8, 0.0, 0.0, 512.0, 512.0, 0.0);
+		softPainted.paintLayer(easygen::Vec3{ 256.0, 256.0, 0.0 }, 160.0, 1, 1.0);
+		int softInside = 0;
+		int softPaintedCount = 0;
+		for (int y = 0; y <= 8; ++y)
+		{
+			for (int x = 0; x <= 8; ++x)
+			{
+				const double dx = x * 64.0 - 256.0;
+				const double dy = y * 64.0 - 256.0;
+				if (dx * dx + dy * dy < 160.0 * 160.0)
+				{
+					++softInside;
+					if (softPainted.layerAt(x, y) == 1)
+					{
+						++softPaintedCount;
+					}
+				}
+			}
+		}
+		check(softPaintedCount > 0 && softPaintedCount < softInside, "terrain soft paint dithers edge", __LINE__);
 
 		easygen::TerrainMaterial material = easygen::defaultTerrainMaterial();
 		material.layers.resize(2);

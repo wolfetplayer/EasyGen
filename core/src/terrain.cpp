@@ -64,6 +64,16 @@ namespace easygen
 			out << " ) " << texture << " 0 0 0 0.5 0.5 134217728 0 0\n";
 		}
 
+		double sculptNoise(int x, int y)
+		{
+			std::uint32_t value = static_cast<std::uint32_t>(x) * 374761393u +
+			                      static_cast<std::uint32_t>(y) * 668265263u +
+			                      0x9E3779B9u;
+			value = (value ^ (value >> 13)) * 1274126177u;
+			value ^= value >> 16;
+			return static_cast<double>(value & 0xFFFFu) / static_cast<double>(0x7FFFu) - 1.0;
+		}
+
 		void writeTriangleBrush(std::ostream& out, const Vec3& a, const Vec3& b, const Vec3& c, double bottom, bool thinMesh, const std::string& shader, const std::string& sideShader, std::size_t index)
 		{
 			const Vec3 d{ a.x, a.y, thinMesh ? a.z - 16.0 : bottom };
@@ -712,12 +722,14 @@ namespace easygen
 		m_dirty = true;
 	}
 
-	void Terrain::paintLayer(const Vec3& hit, double radius, int layer)
+	void Terrain::paintLayer(const Vec3& hit, double radius, int layer, double softness)
 	{
 		if (!valid() || radius <= 0.0)
 		{
 			return;
 		}
+		const double soft = clamp(softness, 0.0, 1.0);
+		const double innerRadius = radius * (1.0 - soft);
 		int x0, x1, y0, y1;
 		indexRange(hit.x, hit.y, radius, x0, x1, y0, y1);
 		for (int y = y0; y <= y1; ++y)
@@ -727,10 +739,20 @@ namespace easygen
 				const double worldX = m_minX + x * cellWidth();
 				const double worldY = m_minY + y * cellHeight();
 				const double distance = std::sqrt((worldX - hit.x) * (worldX - hit.x) + (worldY - hit.y) * (worldY - hit.y));
-				if (distance < radius)
+				if (distance >= radius)
 				{
-					m_alpha[static_cast<std::size_t>(y) * static_cast<std::size_t>(m_cellsX + 1) + static_cast<std::size_t>(x)] = layer;
+					continue;
 				}
+				if (soft > 0.0 && distance > innerRadius)
+				{
+					const double t = clamp((radius - distance) / std::max(1e-6, radius - innerRadius), 0.0, 1.0);
+					const double threshold = (sculptNoise(x, y) + 1.0) * 0.5;
+					if (threshold >= t)
+					{
+						continue;
+					}
+				}
+				m_alpha[static_cast<std::size_t>(y) * static_cast<std::size_t>(m_cellsX + 1) + static_cast<std::size_t>(x)] = layer;
 			}
 		}
 		m_dirty = true;
@@ -805,7 +827,8 @@ namespace easygen
 
 	void Terrain::sculpt(const Vec3& hit, double radius, double strength, SculptTool tool, double deltaSeconds,
 	                     double flattenHeight, bool useFlattenHeight, double falloffPower,
-	                     bool useHeightMask, double maskMinHeight, double maskMaxHeight)
+	                     bool useHeightMask, double maskMinHeight, double maskMaxHeight,
+	                     double terraceStep, bool useSlopeMask, double maskMinSlope, double maskMaxSlope)
 	{
 		if (!valid() || radius <= 0.0 || strength <= 0.0)
 		{
@@ -825,8 +848,48 @@ namespace easygen
 			return;
 		}
 
-		const std::vector<double> original = m_heights;
-		bool                      changed = false;
+		const bool needsOriginal = tool == SculptTool::Smooth || tool == SculptTool::Flatten ||
+		                           tool == SculptTool::Erosion || useSlopeMask;
+		int        originalX0 = x0;
+		int        originalY0 = y0;
+		int        originalWidth = 0;
+		std::vector<double> original;
+		if (needsOriginal)
+		{
+			const int originalX1 = std::min(m_cellsX, x1 + 1);
+			const int originalY1 = std::min(m_cellsY, y1 + 1);
+			originalX0 = std::max(0, x0 - 1);
+			originalY0 = std::max(0, y0 - 1);
+			originalWidth = originalX1 - originalX0 + 1;
+			original.resize(static_cast<std::size_t>(originalWidth) * static_cast<std::size_t>(originalY1 - originalY0 + 1));
+			for (int y = originalY0; y <= originalY1; ++y)
+			{
+				for (int x = originalX0; x <= originalX1; ++x)
+				{
+					const std::size_t index = static_cast<std::size_t>(y) * static_cast<std::size_t>(m_cellsX + 1) + static_cast<std::size_t>(x);
+					original[static_cast<std::size_t>(y - originalY0) * static_cast<std::size_t>(originalWidth) + static_cast<std::size_t>(x - originalX0)] = m_heights[index];
+				}
+			}
+		}
+		const auto originalAt = [&](int x, int y) -> double {
+			if (needsOriginal)
+			{
+				return original[static_cast<std::size_t>(y - originalY0) * static_cast<std::size_t>(originalWidth) + static_cast<std::size_t>(x - originalX0)];
+			}
+			return m_heights[static_cast<std::size_t>(y) * static_cast<std::size_t>(m_cellsX + 1) + static_cast<std::size_t>(x)];
+		};
+		const auto slopeAt = [&](int x, int y) -> double {
+			const int xm = std::max(0, x - 1);
+			const int xp = std::min(m_cellsX, x + 1);
+			const int ym = std::max(0, y - 1);
+			const int yp = std::min(m_cellsY, y + 1);
+			const double dx = (originalAt(xp, y) - originalAt(xm, y)) /
+			                  (static_cast<double>(std::max(1, xp - xm)) * cellWidth());
+			const double dy = (originalAt(x, yp) - originalAt(x, ym)) /
+			                  (static_cast<double>(std::max(1, yp - ym)) * cellHeight());
+			return std::atan(std::sqrt(dx * dx + dy * dy)) * 180.0 / 3.14159265358979323846;
+		};
+		bool changed = false;
 		for (int y = y0; y <= y1; ++y)
 		{
 			for (int x = x0; x <= x1; ++x)
@@ -839,19 +902,111 @@ namespace easygen
 					continue;
 				}
 				const std::size_t index = static_cast<std::size_t>(y) * static_cast<std::size_t>(m_cellsX + 1) + static_cast<std::size_t>(x);
-				if (useHeightMask && (m_heights[index] < maskMinHeight || m_heights[index] > maskMaxHeight))
+				if (useHeightMask && (originalAt(x, y) < maskMinHeight || originalAt(x, y) > maskMaxHeight))
 				{
 					continue;
 				}
+				if (useSlopeMask)
+				{
+					const double slope = slopeAt(x, y);
+					if (slope < maskMinSlope || slope > maskMaxSlope)
+					{
+						continue;
+					}
+				}
 
 				const double falloff = std::max(0.0, 1.0 - (distance / radius) * (distance / radius));
-				const double weight = std::pow(falloff, std::max(0.01, falloffPower));
+				double weight = std::pow(falloff, std::max(0.01, falloffPower));
+				if (tool == SculptTool::Ridge || tool == SculptTool::Carve)
+				{
+					const double normalized = clamp(distance / radius, 0.0, 1.0);
+					weight = std::pow(std::max(0.0, 1.0 - normalized), std::max(0.25, falloffPower) * 1.5);
+				}
 
 				if (tool == SculptTool::Raise || tool == SculptTool::Lower)
 				{
 					const double sign = tool == SculptTool::Raise ? 1.0 : -1.0;
 					m_heights[index] += sign * strength * 32.0 * dt * weight;
 					changed = true;
+					continue;
+				}
+				if (tool == SculptTool::Noise)
+				{
+					m_heights[index] += sculptNoise(x, y) * strength * 32.0 * dt * weight;
+					changed = true;
+					continue;
+				}
+				if (tool == SculptTool::Inflate || tool == SculptTool::Pinch)
+				{
+					const double sign = tool == SculptTool::Inflate ? 1.0 : -1.0;
+					const double dome = std::pow(falloff, 0.25 * std::max(0.25, falloffPower));
+					m_heights[index] += sign * strength * 32.0 * dt * dome;
+					changed = true;
+					continue;
+				}
+				if (tool == SculptTool::Ridge || tool == SculptTool::Carve)
+				{
+					const double sign = tool == SculptTool::Ridge ? 1.0 : -1.0;
+					m_heights[index] += sign * strength * 32.0 * dt * weight;
+					changed = true;
+					continue;
+				}
+				if (tool == SculptTool::Terrace)
+				{
+					if (terraceStep <= 1e-6)
+					{
+						continue;
+					}
+					const double current = originalAt(x, y);
+					const double target = std::round(current / terraceStep) * terraceStep;
+					const double blend = clamp(strength * dt * weight, 0.0, 1.0);
+					m_heights[index] = current + (target - current) * blend;
+					changed = true;
+					continue;
+				}
+				if (tool == SculptTool::SetHeight)
+				{
+					const double current = originalAt(x, y);
+					const double target = useFlattenHeight ? flattenHeight : hit.z;
+					const double blend = clamp(strength * weight, 0.0, 1.0);
+					m_heights[index] = current + (target - current) * blend;
+					changed = true;
+					continue;
+				}
+				if (tool == SculptTool::Erosion)
+				{
+					const double current = originalAt(x, y);
+					double lowest = current;
+					int lowestX = x;
+					int lowestY = y;
+					for (int dy = -1; dy <= 1; ++dy)
+					{
+						for (int dx = -1; dx <= 1; ++dx)
+						{
+							if (dx == 0 && dy == 0)
+							{
+								continue;
+							}
+							const int nx = std::clamp(x + dx, 0, m_cellsX);
+							const int ny = std::clamp(y + dy, 0, m_cellsY);
+							const double neighbor = originalAt(nx, ny);
+							if (neighbor < lowest)
+							{
+								lowest = neighbor;
+								lowestX = nx;
+								lowestY = ny;
+							}
+						}
+					}
+					const double drop = current - lowest;
+					if (drop > 1e-9 && (lowestX != x || lowestY != y))
+					{
+						const double amount = drop * clamp(strength * dt * weight, 0.0, 0.5);
+						const std::size_t lowestIndex = static_cast<std::size_t>(lowestY) * static_cast<std::size_t>(m_cellsX + 1) + static_cast<std::size_t>(lowestX);
+						m_heights[index] -= amount;
+						m_heights[lowestIndex] += amount;
+						changed = true;
+					}
 					continue;
 				}
 
@@ -863,8 +1018,7 @@ namespace easygen
 					{
 						const int nx = std::max(0, std::min(m_cellsX, x + dx));
 						const int ny = std::max(0, std::min(m_cellsY, y + dy));
-						const std::size_t neighborIndex = static_cast<std::size_t>(ny) * static_cast<std::size_t>(m_cellsX + 1) + static_cast<std::size_t>(nx);
-						average += original[neighborIndex];
+						average += originalAt(nx, ny);
 						++neighbors;
 					}
 				}
@@ -872,7 +1026,8 @@ namespace easygen
 
 				const double blend = clamp(strength * dt * weight, 0.0, 1.0);
 				const double target = tool == SculptTool::Flatten ? (useFlattenHeight ? flattenHeight : hit.z) : average;
-				m_heights[index] = original[index] + (target - original[index]) * blend;
+				const double current = originalAt(x, y);
+				m_heights[index] = current + (target - current) * blend;
 				changed = true;
 			}
 		}

@@ -22,7 +22,15 @@ namespace easygen
 		Raise,
 		Lower,
 		Smooth,
-		Flatten
+		Flatten,
+		Noise,
+		Terrace,
+		SetHeight,
+		Inflate,
+		Pinch,
+		Erosion,
+		Ridge,
+		Carve
 	};
 
 	struct TerrainLayer
@@ -66,11 +74,12 @@ namespace easygen
 		int    layerAt(int x, int y) const;
 		void   setLayer(int x, int y, int layer);
 		void   removeLayer(int layer);
-		void   paintLayer(const Vec3& hit, double radius, int layer);
+		void   paintLayer(const Vec3& hit, double radius, int layer, double softness = 0.0);
 		bool   raycast(const Ray& ray, Vec3& hit) const;
 	void   sculpt(const Vec3& hit, double radius, double strength, SculptTool tool, double deltaSeconds,
 	              double flattenHeight = 0.0, bool useFlattenHeight = false, double falloffPower = 2.0,
-	              bool useHeightMask = false, double maskMinHeight = 0.0, double maskMaxHeight = 0.0);
+	              bool useHeightMask = false, double maskMinHeight = 0.0, double maskMaxHeight = 0.0,
+	              double terraceStep = 32.0, bool useSlopeMask = false, double maskMinSlope = 0.0, double maskMaxSlope = 90.0);
 		bool   faceInverted(int x, int y) const;
 		bool   triangleExcluded(int x, int y, int triangle) const;
 		void   swapDiagonal(int x, int y);
