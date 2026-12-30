@@ -160,6 +160,8 @@ namespace
 		std::string                       status;
 		bool                              quit = false;
 		std::string                       projectPath;
+		bool                              terrainFromProject = false;
+		bool                              projectHasSavedModels = false;
 		bool                              dirty = false;
 		bool                              strokeActive = false;
 		double                            autosaveTimer = 0.0;
@@ -626,23 +628,29 @@ namespace
 		return true;
 	}
 
-	bool loadReference(AppState& app, const std::string& path, std::string& error, bool fitTerrain = true)
+	bool loadReference(AppState& app, const std::string& path, std::string& error, bool initializeScene = true, bool preserveProjectModels = false)
 	{
 		if (!loadReferenceGeometry(app, path, error))
 		{
 			return false;
 		}
 
-		setDefaultExportFields(app);
-		syncLayerBuffers(app);
-		reloadTextures(app);
-		loadReferenceModels(app);
-
-		if (fitTerrain && (!app.terrain.valid() || !app.terrain.dirty()))
+		if (initializeScene)
 		{
-			fitTerrainToReference(app);
+			setDefaultExportFields(app);
+			syncLayerBuffers(app);
+			reloadTextures(app);
+			loadReferenceModels(app);
+			if (!app.terrain.valid() || !app.terrain.dirty())
+			{
+				fitTerrainToReference(app);
+			}
+			fitCamera(app);
 		}
-		fitCamera(app);
+		else if (!preserveProjectModels)
+		{
+			loadReferenceModels(app);
+		}
 		updateWindowTitle(app);
 
 		std::cout << "Loaded " << path << ": " << app.reference.triangles.size() << " triangles, "
@@ -952,6 +960,8 @@ namespace
 	{
 		app.terrain = project.terrain;
 		app.material = project.material;
+		app.terrainFromProject = true;
+		app.projectHasSavedModels = !project.models.empty();
 		const easygen::ProjectSettings& settings = project.settings;
 		app.activeLayer = std::clamp(settings.activeLayer, 0, std::max(0, static_cast<int>(app.material.layers.size()) - 1));
 		std::snprintf(app.textureRoot, sizeof(app.textureRoot), "%s", settings.textureRoot.c_str());
@@ -1023,7 +1033,13 @@ namespace
 		app.referenceReport = easygen::MapReport{};
 		app.hasReference = false;
 		app.referencePath = settings.referencePath;
-		app.referenceName = std::filesystem::path(settings.referencePath).filename().string();
+		std::string resolvedReferencePath;
+		if (!settings.referencePath.empty() &&
+		    easygen::resolveProjectAssetPath(path, settings.referencePath, resolvedReferencePath))
+		{
+			app.referencePath = resolvedReferencePath;
+		}
+		app.referenceName = std::filesystem::path(app.referencePath).filename().string();
 		syncTerrainFields(app);
 		reloadTextures(app);
 		app.modifier = easygen::TerrainModifier{};
@@ -1031,9 +1047,9 @@ namespace
 		app.modifier.y = (app.terrain.minY() + app.terrain.maxY()) * 0.5;
 
 		std::string referenceError;
-		if (!settings.referencePath.empty() && !loadReferenceGeometry(app, settings.referencePath, referenceError))
+		if (!app.referencePath.empty() && !loadReferenceGeometry(app, app.referencePath, referenceError))
 		{
-			app.status = "Project opened; reference map not loaded: " + referenceError;
+			app.status = "Project opened; reference map not loaded (terrain preserved): " + referenceError;
 		}
 		else
 		{
@@ -1186,6 +1202,8 @@ namespace
 		app.referencePath.clear();
 		app.referenceName.clear();
 		app.projectPath.clear();
+		app.terrainFromProject = false;
+		app.projectHasSavedModels = false;
 		app.dirty = false;
 		app.strokeActive = false;
 		app.autosaveTimer = 0.0;
@@ -1582,7 +1600,9 @@ namespace
 			return;
 		}
 		std::string error;
-		if (!loadReference(app, path, error))
+		const bool initializeScene = !app.terrainFromProject;
+		const bool preserveProjectModels = app.terrainFromProject && app.projectHasSavedModels;
+		if (!loadReference(app, path, error, initializeScene, preserveProjectModels))
 		{
 			showError(app, error);
 			app.status = "Failed to load reference: " + error;

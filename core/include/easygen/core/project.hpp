@@ -70,4 +70,5 @@ namespace easygen
 
 	bool saveProject(const Project& project, const std::string& path, std::string& error);
 	bool loadProject(Project& project, const std::string& path, std::string& error);
+	bool resolveProjectAssetPath(const std::string& projectPath, const std::string& assetPath, std::string& resolved);
 }

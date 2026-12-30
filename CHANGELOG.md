@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- Loading a reference map into an already-open project no longer resets the project terrain, camera, export settings, or saved model placement.
+- Reference maps whose stored path no longer exists are now looked up next to the project file and in its `maps` folders, so projects moved between machines can find them automatically.
+
 ## EasyGen 2.0.1
 
 ### Terrain size and grid editing

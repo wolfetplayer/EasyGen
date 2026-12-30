@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <utility>
@@ -774,5 +775,61 @@ namespace easygen
 		project.models = std::move(models);
 		project.modifiers = std::move(modifiers);
 		return true;
+	}
+
+	namespace
+	{
+		bool isRegularFile(const std::filesystem::path& path)
+		{
+			std::error_code code;
+			return std::filesystem::is_regular_file(path, code);
+		}
+	}
+
+	bool resolveProjectAssetPath(const std::string& projectPath, const std::string& assetPath, std::string& resolved)
+	{
+		if (assetPath.empty())
+		{
+			return false;
+		}
+		const std::filesystem::path asset(assetPath);
+		const std::filesystem::path projectFile(projectPath);
+		const std::filesystem::path projectDir = projectFile.has_parent_path() ? projectFile.parent_path() : std::filesystem::path(".");
+
+		std::vector<std::filesystem::path> candidates;
+		if (asset.is_absolute())
+		{
+			candidates.push_back(asset);
+		}
+		else
+		{
+			candidates.push_back(projectDir / asset);
+			candidates.push_back(asset);
+		}
+		const std::filesystem::path filename = asset.filename();
+		if (!filename.empty())
+		{
+			candidates.push_back(projectDir / filename);
+			candidates.push_back(projectDir / "maps" / filename);
+			if (projectDir.has_parent_path())
+			{
+				const std::filesystem::path parent = projectDir.parent_path();
+				candidates.push_back(parent / filename);
+				candidates.push_back(parent / "maps" / filename);
+			}
+		}
+
+		for (const std::filesystem::path& candidate : candidates)
+		{
+			if (!isRegularFile(candidate))
+			{
+				continue;
+			}
+			std::error_code code;
+			const std::filesystem::path absolute = std::filesystem::absolute(candidate, code);
+			resolved = (code ? candidate : absolute).lexically_normal().string();
+			return true;
+		}
+		return false;
 	}
 }

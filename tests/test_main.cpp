@@ -457,6 +457,45 @@ namespace
 		std::filesystem::remove(path);
 	}
 
+	void testProjectReferenceResolution()
+	{
+		const std::filesystem::path root = std::filesystem::temp_directory_path() / "easygen-reference-resolution-test";
+		std::error_code code;
+		std::filesystem::remove_all(root, code);
+		std::filesystem::create_directories(root / "project" / "maps", code);
+		std::filesystem::create_directories(root / "maps", code);
+		const std::filesystem::path projectPath = root / "project" / "sv_barn.egn";
+		const std::filesystem::path projectMap = root / "project" / "maps" / "sv_barn.map";
+		const std::filesystem::path siblingMap = root / "project" / "sv_barn_sibling.map";
+		{
+			std::ofstream out(projectMap, std::ios::binary);
+			out << "// test\n";
+		}
+		{
+			std::ofstream out(siblingMap, std::ios::binary);
+			out << "// test\n";
+		}
+
+		std::string resolved;
+		check(easygen::resolveProjectAssetPath(projectPath.string(), "C:/Users/other/maps/sv_barn.map", resolved),
+			"stale absolute reference path resolves", __LINE__);
+		check(!resolved.empty() && std::filesystem::equivalent(resolved, projectMap, code),
+			"stale reference resolves to project maps folder", __LINE__);
+		check(easygen::resolveProjectAssetPath(projectPath.string(), "maps/sv_barn.map", resolved),
+			"relative reference path resolves", __LINE__);
+		check(!resolved.empty() && std::filesystem::equivalent(resolved, projectMap, code),
+			"relative reference resolves against project directory", __LINE__);
+		check(easygen::resolveProjectAssetPath(projectPath.string(), "C:/elsewhere/sv_barn_sibling.map", resolved),
+			"stale reference resolves next to project", __LINE__);
+		check(!resolved.empty() && std::filesystem::equivalent(resolved, siblingMap, code),
+			"sibling reference resolves next to project", __LINE__);
+		check(!easygen::resolveProjectAssetPath(projectPath.string(), "C:/elsewhere/missing.map", resolved),
+			"missing reference path is not resolved", __LINE__);
+		check(!easygen::resolveProjectAssetPath(projectPath.string(), "", resolved),
+			"empty reference path is not resolved", __LINE__);
+		std::filesystem::remove_all(root, code);
+	}
+
 	void testTerrainOperations()
 	{
 		easygen::Terrain terrain;
@@ -910,6 +949,7 @@ int main()
 	testHeightmap();
 	testAlphamap();
 	testProject();
+	testProjectReferenceResolution();
 	testTerrainOperations();
 	testModifiers();
 	testMdf();
