@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## EasyGen 2.0.3
 
 ### Tree planter
 
@@ -22,6 +22,7 @@
 - Fixed terrain layer blending in the viewport: the second layer pass was rejected by the default depth test, so only the first layer was visible.
 - Texture lookup can also use a `.pk3` file directly as the texture root.
 - Added Browse buttons next to the Texture root field in Preferences and Layers, sized to stay inside the panel.
+- Version bumped to 2.0.3.
 
 ## EasyGen 2.0.2
 
