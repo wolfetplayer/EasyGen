@@ -68,9 +68,9 @@ build/mingw-debug/cli/easygen-cli.exe mesh path/to/map.map
 - Reference map viewer with brush and patch geometry, texture lookup from loose files and `.pk3` archives
 - Terrain sculpting (Raise, Lower, Smooth, Flatten, Noise, Terrace, Set Height, Inflate/Pinch, Erosion, Ridge/Carve), height/slope masks, soft-edged painting, brush presets, modifiers, heightmap import/export, and PCX alphamaps
 - Non-destructive modifier stack with live preview and erosion
-- Up to 256 terrain layers with per-layer texture scale, posterization, and a thumbnail texture browser
+- Up to 256 terrain layers with per-layer texture scale and surface steps, posterization, and a thumbnail texture browser
 - MD3 model browser for loose files and `.pk3` archives with textured previews, placement, rendering, `misc_model` export, and a multi-model tree planter with terrain snapping, spacing, slope limits, and scale ranges
-- Terrain operations: flip, mirror, locked/aligned resize, origin tools, triangle swap/exclude
+- Terrain operations: flip, mirror, preserve-shape/painting/aligned resize, origin tools, triangle swap/exclude
 - Existing terrain import from `.map` terrain brushes
 - Tabbed Map/Material/Shader export dialog with standard, Q3Map2, and WolfET shader templates, plus shader-only re-export
 - Project save/open, undo/redo, autosave recovery, recent files, and preferences

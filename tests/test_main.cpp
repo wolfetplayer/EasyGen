@@ -503,6 +503,8 @@ namespace
 		project.material.layers[1].texture = "textures/test/rock";
 		project.material.layers[0].textureScale = 128.0f;
 		project.material.layers[1].textureScale = 512.0f;
+		project.material.layers[0].surfaceSteps = "grasssteps";
+		project.material.layers[1].surfaceSteps = "snowsteps";
 		project.material.referenceTextureScale = 320.0f;
 		project.settings.activeLayer = 1;
 		project.settings.referencePath = "maps/test.map";
@@ -510,7 +512,7 @@ namespace
 		project.settings.terrainTopShader = "common/terrain";
 		project.settings.brushRadius = 321.0f;
 		project.settings.cameraYaw = 1.25;
-		project.models.push_back({ "models/test.md3", { 1.0, 2.0, 3.0 }, 45.0, 2.0 });
+		project.models.push_back({ "models/test.md3", { 1.0, 2.0, 3.0 }, 45.0, 2.0, "C:/source/models/test.md3" });
 		project.modifiers.push_back({
 			static_cast<int>(easygen::TerrainModifierType::Hill),
 			static_cast<int>(easygen::TerrainModifierMode::Add),
@@ -529,6 +531,8 @@ namespace
 		check(loaded.material.layers[1].texture == "textures/test/rock", "project texture", __LINE__);
 		check(std::fabs(loaded.material.layers[0].textureScale - 128.0f) < 1e-6, "project layer texture scale", __LINE__);
 		check(std::fabs(loaded.material.layers[1].textureScale - 512.0f) < 1e-6, "project layer texture scale 2", __LINE__);
+		check(loaded.material.layers[0].surfaceSteps == "grasssteps", "project layer surface steps", __LINE__);
+		check(loaded.material.layers[1].surfaceSteps == "snowsteps", "project layer surface steps 2", __LINE__);
 		check(std::fabs(loaded.material.referenceTextureScale - 320.0f) < 1e-6, "project reference texture scale", __LINE__);
 		check(std::fabs(loaded.settings.textureScale - 320.0f) < 1e-6, "project settings texture scale", __LINE__);
 		check(loaded.settings.activeLayer == 1, "project active layer", __LINE__);
@@ -537,6 +541,7 @@ namespace
 		check(loaded.terrain.faceInverted(0, 0), "project face inversion", __LINE__);
 		check(loaded.terrain.triangleExcluded(1, 1, 1), "project excluded triangle", __LINE__);
 		check(loaded.models.size() == 1 && loaded.models[0].path == "models/test.md3", "project model path", __LINE__);
+		check(loaded.models[0].sourcePath == "C:/source/models/test.md3", "project model source path", __LINE__);
 		check(std::fabs(loaded.models[0].origin.z - 3.0) < 1e-6, "project model origin", __LINE__);
 		check(loaded.modifiers.size() == 1, "project modifier count", __LINE__);
 		check(loaded.modifiers[0].type == static_cast<int>(easygen::TerrainModifierType::Hill), "project modifier type", __LINE__);
@@ -659,9 +664,57 @@ namespace
 		easygen::Terrain resized;
 		resized.reset(2, 2, 0.0, 0.0, 128.0, 128.0, 0.0);
 		resized.setHeight(1, 1, 24.0);
+		resized.setLayer(1, 1, 1);
 		resized.resize(4, 4, 0.0, 0.0, 256.0, 256.0, true, 0.0, 1, 1);
 		check(resized.cellsX() == 4 && resized.cellsY() == 4, "terrain locked resize cells", __LINE__);
 		check(std::fabs(resized.heightAt(2, 2) - 24.0) < 1e-6, "terrain locked resize height", __LINE__);
+		check(resized.layerAt(2, 2) == 1, "terrain locked resize layer", __LINE__);
+		check(std::fabs(resized.heightAt(0, 0)) < 1e-6, "terrain locked resize new area height", __LINE__);
+
+		easygen::Terrain paintingOnly;
+		paintingOnly.reset(2, 2, 0.0, 0.0, 128.0, 128.0, 0.0);
+		paintingOnly.setHeight(1, 1, 24.0);
+		paintingOnly.setLayer(1, 1, 1);
+		paintingOnly.resize(4, 4, 0.0, 0.0, 256.0, 256.0, false, 0.0, 1, 1, true);
+		check(std::fabs(paintingOnly.heightAt(2, 2)) < 1e-6, "terrain resize reset heights only", __LINE__);
+		check(paintingOnly.layerAt(2, 2) == 1, "terrain resize preserves painting independently", __LINE__);
+
+		easygen::Terrain heightOnly;
+		heightOnly.reset(2, 2, 0.0, 0.0, 128.0, 128.0, 0.0);
+		heightOnly.setHeight(1, 1, 24.0);
+		heightOnly.setLayer(1, 1, 1);
+		heightOnly.resize(4, 4, 0.0, 0.0, 256.0, 256.0, true, 0.0, 1, 1, false);
+		check(std::fabs(heightOnly.heightAt(2, 2) - 24.0) < 1e-6, "terrain resize preserves heights independently", __LINE__);
+		check(heightOnly.layerAt(2, 2) == 0, "terrain resize clears painting independently", __LINE__);
+
+		easygen::Terrain anchored;
+		anchored.reset(2, 2, 0.0, 0.0, 128.0, 128.0, 0.0);
+		anchored.setHeight(1, 1, 24.0);
+		anchored.setLayer(1, 1, 1);
+		anchored.resize(4, 4, 0.0, 0.0, 256.0, 256.0, true, 0.0, 0, 0, true);
+		check(std::fabs(anchored.heightAt(1, 1) - 24.0) < 1e-6, "terrain resize anchors height at min corner", __LINE__);
+		check(anchored.layerAt(1, 1) == 1, "terrain resize anchors painting at min corner", __LINE__);
+		check(std::fabs(anchored.heightAt(2, 2)) < 1e-6, "terrain resize extends beyond min corner", __LINE__);
+
+		easygen::Terrain centered;
+		centered.reset(2, 2, 0.0, 0.0, 128.0, 128.0, 0.0);
+		centered.setHeight(1, 1, 24.0);
+		centered.setLayer(1, 1, 1);
+		centered.resize(4, 4, 0.0, 0.0, 256.0, 256.0, true, 0.0, 1, 1, true);
+		check(std::fabs(centered.minX() + 64.0) < 1e-6 && std::fabs(centered.maxX() - 192.0) < 1e-6,
+			"terrain center resize extends both sides", __LINE__);
+		check(std::fabs(centered.heightAt(2, 2) - 24.0) < 1e-6, "terrain center resize keeps height in place", __LINE__);
+		check(centered.layerAt(2, 2) == 1, "terrain center resize keeps painting in place", __LINE__);
+
+		easygen::Terrain rightAligned;
+		rightAligned.reset(2, 2, 0.0, 0.0, 128.0, 128.0, 0.0);
+		rightAligned.setHeight(1, 1, 24.0);
+		rightAligned.setLayer(1, 1, 1);
+		rightAligned.resize(4, 4, 0.0, 0.0, 256.0, 256.0, true, 0.0, 2, 2, true);
+		check(std::fabs(rightAligned.minX() + 128.0) < 1e-6 && std::fabs(rightAligned.maxX() - 128.0) < 1e-6,
+			"terrain right resize extends left", __LINE__);
+		check(std::fabs(rightAligned.heightAt(3, 3) - 24.0) < 1e-6, "terrain right resize keeps height in place", __LINE__);
+		check(rightAligned.layerAt(3, 3) == 1, "terrain right resize keeps painting in place", __LINE__);
 
 		easygen::Terrain cropped;
 		cropped.reset(2, 2, 0.0, 0.0, 128.0, 128.0, 0.0);
@@ -945,6 +998,32 @@ namespace
 		check(standard.find("tcmod scale 1.000000 1.000000") == std::string::npos, "standard identity scale omitted", __LINE__);
 		check(standard.find("tcmod scale 0.250000 0.250000") != std::string::npos, "standard per-layer scale 2", __LINE__);
 		check(standard.find("tcmod scale 0.062500 0.062500") != std::string::npos, "standard per-layer scale 3", __LINE__);
+		check(wolfet.find("surfaceparm grasssteps") != std::string::npos, "wolfet default surface steps", __LINE__);
+		check(standard.find("surfaceparm grasssteps") == std::string::npos, "standard default no surface steps", __LINE__);
+		check(q3map2.find("surfaceparm grasssteps") == std::string::npos, "q3map2 default no surface steps", __LINE__);
+
+		material.layers[0].surfaceSteps = "grasssteps";
+		material.layers[1].surfaceSteps = "snowsteps";
+		const std::string standardSteps = easygen::generateTerrainShader(terrain, material, "test/terrain", easygen::TerrainExportOptions::ShaderTemplate::Standard);
+		check(standardSteps.find("surfaceparm grasssteps") != std::string::npos, "standard layer surface steps", __LINE__);
+		check(standardSteps.find("surfaceparm snowsteps") != std::string::npos, "standard layer surface steps 2", __LINE__);
+		const std::string q3map2Steps = easygen::generateTerrainShader(terrain, material, "test/terrain", easygen::TerrainExportOptions::ShaderTemplate::Q3Map2);
+		const std::size_t blendStart = q3map2Steps.find("textures/test/terrain_0to1");
+		const std::size_t blendEnd = q3map2Steps.find("textures/test/terrain.vertex", blendStart);
+		const std::string blendBlock = blendStart != std::string::npos && blendEnd != std::string::npos
+			? q3map2Steps.substr(blendStart, blendEnd - blendStart)
+			: std::string();
+		check(blendBlock.find("surfaceparm snowsteps") != std::string::npos, "blend uses higher layer surface steps", __LINE__);
+		check(blendBlock.find("surfaceparm grasssteps") == std::string::npos, "blend omits lower layer surface steps", __LINE__);
+		const std::string wolfetSteps = easygen::generateTerrainShader(terrain, material, "test/terrain", easygen::TerrainExportOptions::ShaderTemplate::WolfET);
+		check(wolfetSteps.find("surfaceparm grasssteps") != std::string::npos, "wolfet layer surface steps", __LINE__);
+		check(wolfetSteps.find("surfaceparm snowsteps") != std::string::npos, "wolfet layer surface steps 2", __LINE__);
+		material.layers[0].surfaceSteps = "none";
+		material.layers[1].surfaceSteps = "none";
+		const std::string wolfetNoSteps = easygen::generateTerrainShader(terrain, material, "test/terrain", easygen::TerrainExportOptions::ShaderTemplate::WolfET);
+		check(wolfetNoSteps.find("surfaceparm grasssteps") == std::string::npos, "wolfet explicit none surface steps", __LINE__);
+		material.layers[0].surfaceSteps.clear();
+		material.layers[1].surfaceSteps.clear();
 		const std::filesystem::path shaderRoot = std::filesystem::temp_directory_path() / "easygen-shader-override-test";
 		std::filesystem::remove_all(shaderRoot);
 		easygen::TerrainExportOptions overrideOptions = options;
@@ -1148,6 +1227,28 @@ namespace
 			"model list from textures root", __LINE__);
 		check(texturesModelLibrary.loadModelData("models/test.md3", loadedModelData),
 			"model data load from textures root", __LINE__);
+		check(easygen::normalizeModelExportPath("C:/RTCW Mapping/work/main/models/mapobjects/crate/crate.md3") ==
+			"models/mapobjects/crate/crate.md3", "model export path trims absolute prefix", __LINE__);
+		check(easygen::normalizeModelExportPath("C:/models/backup/main/models/props/tree.md3") ==
+			"models/props/tree.md3", "model export path uses last models folder", __LINE__);
+		const std::filesystem::path modelExportRoot = std::filesystem::temp_directory_path() / "easygen-model-export-root";
+		std::filesystem::remove_all(modelExportRoot);
+		std::filesystem::create_directories(modelExportRoot / "props");
+		check(easygen::normalizeModelExportPath((modelExportRoot / "props" / "tree.md3").generic_string(), modelExportRoot.generic_string()) ==
+			"props/tree.md3", "model export path uses texture root", __LINE__);
+		check(easygen::normalizeModelExportPath("C:/RTCW Mapping/work/main/props/tree.md3") ==
+			"props/tree.md3", "model export path uses game root", __LINE__);
+		check(easygen::normalizeModelExportPath("C:/Downloads/tree.md3") ==
+			"models/tree.md3", "model export path fallback", __LINE__);
+		check(easygen::normalizeModelExportPath("models\\test\\tree.md3") ==
+			"models/test/tree.md3", "model export path relative", __LINE__);
+		check(easygen::normalizeModelExportPath("props/tree.md3") ==
+			"props/tree.md3", "model export path relative non-model", __LINE__);
+		check(easygen::normalizeModelExportPath("C:/Game/Main/Models/Tree/Tree.md3") ==
+			"models/Tree/Tree.md3", "model export path keeps case below models", __LINE__);
+		check(easygen::normalizeModelExportPath("C:/Game/main/models/props/../tree.md3") ==
+			"models/tree.md3", "model export path normalizes dot segments", __LINE__);
+		std::filesystem::remove_all(modelExportRoot);
 		std::filesystem::remove_all(modelRoot);
 		std::filesystem::remove(path);
 	}

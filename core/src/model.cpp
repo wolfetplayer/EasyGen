@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -11,6 +12,114 @@
 
 namespace easygen
 {
+	std::string normalizeModelExportPath(const std::string& path, const std::string& textureRoot)
+	{
+		if (path.empty())
+		{
+			return {};
+		}
+		const std::filesystem::path modelPath(path);
+		const std::filesystem::path normalized = modelPath.lexically_normal();
+		const std::string generic = normalized.generic_string();
+
+		std::vector<std::string> parts;
+		std::size_t start = 0;
+		while (start <= generic.size())
+		{
+			const std::size_t slash = generic.find('/', start);
+			const std::string part = generic.substr(start, slash == std::string::npos ? std::string::npos : slash - start);
+			if (!part.empty() && part != ".")
+			{
+				parts.push_back(part);
+			}
+			if (slash == std::string::npos)
+			{
+				break;
+			}
+			start = slash + 1;
+		}
+
+		auto lower = [](std::string value) {
+			for (char& c : value)
+			{
+				if (c >= 'A' && c <= 'Z')
+				{
+					c = static_cast<char>(c - 'A' + 'a');
+				}
+			}
+			return value;
+		};
+
+		// The closest "models" ancestor is the game-relative model root.
+		int modelsIndex = -1;
+		for (int i = 0; i + 1 < static_cast<int>(parts.size()); ++i)
+		{
+			if (lower(parts[static_cast<std::size_t>(i)]) == "models")
+			{
+				modelsIndex = i;
+			}
+		}
+		if (modelsIndex >= 0)
+		{
+			std::string result = "models";
+			for (int i = modelsIndex + 1; i < static_cast<int>(parts.size()); ++i)
+			{
+				result += '/';
+				result += parts[static_cast<std::size_t>(i)];
+			}
+			return result;
+		}
+
+		if (!modelPath.is_absolute() && !modelPath.has_root_name())
+		{
+			return generic;
+		}
+
+		std::error_code code;
+		if (!textureRoot.empty() && std::filesystem::is_directory(std::filesystem::path(textureRoot), code))
+		{
+			const std::filesystem::path relative = std::filesystem::relative(normalized, std::filesystem::path(textureRoot), code);
+			if (!code && !relative.empty())
+			{
+				const std::string relativeGeneric = relative.generic_string();
+				if (relativeGeneric.rfind("..", 0) != 0 && relativeGeneric != ".")
+				{
+					return relativeGeneric;
+				}
+			}
+		}
+
+		static const char* const gameRoots[] = { "main", "etmain", "baseq3", "base", "q3ut4", "missionpack" };
+		int rootIndex = -1;
+		for (int i = 0; i + 1 < static_cast<int>(parts.size()); ++i)
+		{
+			const std::string part = lower(parts[static_cast<std::size_t>(i)]);
+			for (const char* root : gameRoots)
+			{
+				if (part == root)
+				{
+					rootIndex = i;
+				}
+			}
+		}
+		if (rootIndex >= 0)
+		{
+			std::string result;
+			for (int i = rootIndex + 1; i < static_cast<int>(parts.size()); ++i)
+			{
+				if (!result.empty())
+				{
+					result += '/';
+				}
+				result += parts[static_cast<std::size_t>(i)];
+			}
+			return result;
+		}
+
+		const std::string filename = normalized.filename().generic_string();
+		return filename.empty() ? std::string() : "models/" + filename;
+	}
+
 	namespace
 	{
 		std::int32_t readI32(const std::vector<unsigned char>& data, std::size_t offset)

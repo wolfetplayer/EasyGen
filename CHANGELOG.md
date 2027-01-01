@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Terrain layers
+
+- Added a per-layer **Steps** setting in the Layers/Paint panel for footstep surfaceparms such as `grasssteps`, `snowsteps`, `woodsteps`, `metalsteps`, `gravelsteps`, `carpetsteps`, `roofsteps`, `nosteps`, or no surfaceparm. Blend shaders use the higher layer's setting. Project format version 7 saves the setting; older projects keep the previous template defaults.
+
+### Models
+
+- Model files loaded from arbitrary folders now export as clean game-relative paths for manual placement and tree-planter `misc_model` entities. The absolute prefix is trimmed to the last `models/...` component, with fallbacks to the texture root, a known game root folder, or `models/<filename>`.
+- Project files now store both the game-relative model path and the original source path (format version 8), so models loaded from outside the game folder reload correctly after closing and reopening EasyGen. If a model cannot be found, its placed instances are preserved as placeholders and relink automatically when the same model is loaded again.
+
+### Terrain size
+
+- Terrain size changes now preserve the existing heightfield and layer painting by default. **Preserve terrain shape** keeps hills when extending the terrain (new area is filled with Origin Z), and **Preserve painting** keeps layer painting in place. The two options can be toggled independently. Existing terrain always stays at the same world coordinates; X/Y alignment chooses which side new area is added to or cropped from.
+
+### UI
+
+- **Export Shader Only** now opens a template chooser with Standard, Q3Map2, and WolfET options instead of silently using the current export template.
+
 ## EasyGen 2.0.5
 
 ### Fixes

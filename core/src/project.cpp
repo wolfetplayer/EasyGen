@@ -15,7 +15,9 @@ namespace easygen
 	namespace
 	{
 		constexpr char kAppName[8] = { 'E', 'A', 'S', 'Y', 'G', 'E', 'N', '\0' };
-	constexpr float kVersion = 6.0f;
+	constexpr float kVersion = 8.0f;
+	constexpr float kVersion7 = 7.0f;
+	constexpr float kVersion6 = 6.0f;
 	constexpr float kVersion5 = 5.0f;
 	constexpr float kVersion4 = 4.0f;
 	constexpr float kVersion3 = 3.0f;
@@ -501,6 +503,7 @@ namespace easygen
 			writePod(out, layer.width);
 			writePod(out, layer.height);
 			writePod(out, layer.textureScale);
+			writeString(out, layer.surfaceSteps);
 		}
 
 		ProjectSettings settings = project.settings;
@@ -516,6 +519,7 @@ namespace easygen
 			writePod(out, model.origin.z);
 			writePod(out, model.yaw);
 			writePod(out, model.scale);
+			writeString(out, model.sourcePath);
 		}
 		const std::uint32_t modifierCount = static_cast<std::uint32_t>(project.modifiers.size());
 		writePod(out, modifierCount);
@@ -574,7 +578,9 @@ namespace easygen
 			project = std::move(legacy);
 			return true;
 		}
-		if (std::fabs(version - kVersion) > 0.001f && std::fabs(version - kVersion5) > 0.001f &&
+		if (std::fabs(version - kVersion) > 0.001f && std::fabs(version - kVersion7) > 0.001f &&
+		    std::fabs(version - kVersion6) > 0.001f &&
+		    std::fabs(version - kVersion5) > 0.001f &&
 		    std::fabs(version - kVersion4) > 0.001f && std::fabs(version - kVersion3) > 0.001f &&
 		    std::fabs(version - kVersion2) > 0.001f)
 		{
@@ -691,6 +697,14 @@ namespace easygen
 					return false;
 				}
 			}
+			if (version >= 6.5f)
+			{
+				if (!readString(in, layer.surfaceSteps))
+				{
+					error = "invalid project material: " + path;
+					return false;
+				}
+			}
 		}
 		for (const std::int32_t index : alpha)
 		{
@@ -732,6 +746,11 @@ namespace easygen
 				    !readPod(in, model.origin.z) || !readPod(in, model.yaw) || !readPod(in, model.scale) ||
 				    !finite(model.origin.x) || !finite(model.origin.y) || !finite(model.origin.z) ||
 				    !finite(model.yaw) || !finite(model.scale))
+				{
+					error = "invalid project model: " + path;
+					return false;
+				}
+				if (version >= 7.5f && !readString(in, model.sourcePath))
 				{
 					error = "invalid project model: " + path;
 					return false;

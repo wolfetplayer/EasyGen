@@ -182,6 +182,35 @@ namespace easygen
 					out << "\t\ttcmod scale " << factorS << ' ' << factorT << "\n";
 				}
 			};
+			auto resolveSurfaceSteps = [&](const TerrainLayer& layer) -> std::string {
+				if (layer.surfaceSteps.empty())
+				{
+					// Preserve the legacy WolfET template default; other templates had no steps.
+					return shaderTemplate == TerrainExportOptions::ShaderTemplate::WolfET ? "grasssteps" : std::string();
+				}
+				if (layer.surfaceSteps == "none")
+				{
+					return {};
+				}
+				static const char* const allowed[] = {
+					"metalsteps", "woodsteps", "grasssteps", "gravelsteps",
+					"carpetsteps", "snowsteps", "roofsteps", "nosteps"
+				};
+				for (const char* value : allowed)
+				{
+					if (layer.surfaceSteps == value)
+					{
+						return layer.surfaceSteps;
+					}
+				}
+				return shaderTemplate == TerrainExportOptions::ShaderTemplate::WolfET ? "grasssteps" : std::string();
+			};
+			auto writeSurfaceSteps = [&](const std::string& steps) {
+				if (!steps.empty())
+				{
+					out << "\tsurfaceparm " << steps << "\n";
+				}
+			};
 
 			if (shaderTemplate == TerrainExportOptions::ShaderTemplate::Q3Map2)
 			{
@@ -191,6 +220,7 @@ namespace easygen
 				{
 					out << "textures/" << shaderBase << '_' << i << "\n";
 					out << "{\n";
+					writeSurfaceSteps(resolveSurfaceSteps(material.layers[i]));
 					out << "\tq3map_lightmapsamplesize 64\n";
 					out << "\tq3map_lightmapaxis z\n";
 					out << "\tq3map_texturesize " << std::max(1, baseLayer.width) << ' ' << std::max(1, baseLayer.height) << "\n";
@@ -212,6 +242,7 @@ namespace easygen
 					{
 						out << "textures/" << shaderBase << '_' << i << "to" << j << "\n";
 						out << "{\n";
+						writeSurfaceSteps(resolveSurfaceSteps(material.layers[j]));
 						out << "\tq3map_lightmapsamplesize 64\n";
 						out << "\tq3map_lightmapaxis z\n";
 						out << "\tq3map_texturesize " << std::max(1, baseLayer.width) << ' ' << std::max(1, baseLayer.height) << "\n";
@@ -236,6 +267,7 @@ namespace easygen
 				}
 				out << "textures/" << shaderBase << ".vertex\n";
 				out << "{\n";
+				writeSurfaceSteps(resolveSurfaceSteps(baseLayer));
 				out << "\t{\n";
 				out << "\t\tmap " << normalizeTexturePath(baseLayer.texture, 0) << "\n";
 				writeTcmodScale(baseLayer, terrainUvBase, terrainUvBase);
@@ -261,7 +293,7 @@ namespace easygen
 					out << "\tq3map_baseshader textures/" << shaderBase << "_base\n";
 					out << "\tqer_editorimage " << normalizeTexturePath(material.layers[i].texture, static_cast<int>(i)) << "\n";
 					out << "\tsurfaceparm landmine\n";
-					out << "\tsurfaceparm grasssteps\n";
+					writeSurfaceSteps(resolveSurfaceSteps(material.layers[i]));
 					out << "\t{\n";
 					out << "\t\tmap " << normalizeTexturePath(material.layers[i].texture, static_cast<int>(i)) << "\n";
 					writeTcmodScale(material.layers[i], terrainUvBase, terrainUvBase);
@@ -281,7 +313,7 @@ namespace easygen
 						out << "\tq3map_baseshader textures/" << shaderBase << "_base\n";
 						out << "\tqer_editorimage " << normalizeTexturePath(material.layers[i].texture, static_cast<int>(i)) << "\n";
 						out << "\tsurfaceparm landmine\n";
-						out << "\tsurfaceparm grasssteps\n";
+						writeSurfaceSteps(resolveSurfaceSteps(material.layers[j]));
 						out << "\t{\n";
 						out << "\t\tmap " << normalizeTexturePath(material.layers[i].texture, static_cast<int>(i)) << "\n";
 						writeTcmodScale(material.layers[i], terrainUvBase, terrainUvBase);
@@ -307,6 +339,7 @@ namespace easygen
 				const TerrainLayer& layer = material.layers[i];
 				out << "textures/" << shaderBase << '_' << i << "\n";
 				out << "{\n";
+				writeSurfaceSteps(resolveSurfaceSteps(layer));
 				out << "\tsurfaceparm nolightmap\n";
 				out << "\tq3map_novertexshadows\n";
 				out << "\tq3map_forcesunlight\n";
@@ -326,6 +359,7 @@ namespace easygen
 					const TerrainLayer& layerJ = material.layers[j];
 					out << "textures/" << shaderBase << '_' << i << "to" << j << "\n";
 					out << "{\n";
+					writeSurfaceSteps(resolveSurfaceSteps(layerJ));
 					out << "\tsurfaceparm nolightmap\n";
 					out << "\tq3map_novertexshadows\n";
 					out << "\tq3map_forcesunlight\n";
@@ -348,6 +382,7 @@ namespace easygen
 
 			out << "textures/" << shaderBase << ".vertex\n";
 			out << "{\n";
+			writeSurfaceSteps(resolveSurfaceSteps(baseLayer));
 			out << "\tsurfaceparm nolightmap\n";
 			out << "\tq3map_novertexshadows\n";
 			out << "\tq3map_forcesunlight\n";
@@ -546,10 +581,10 @@ namespace easygen
 	{
 		TerrainMaterial material;
 		material.layers = {
-			TerrainLayer{ "Ground", "textures/terrain/terrain_0", { 0.30f, 0.45f, 0.24f }, 256, 256 },
-			TerrainLayer{ "Rock", "textures/terrain/terrain_1", { 0.48f, 0.48f, 0.45f }, 256, 256 },
-			TerrainLayer{ "Dirt", "textures/terrain/terrain_2", { 0.42f, 0.32f, 0.22f }, 256, 256 },
-			TerrainLayer{ "Sand", "textures/terrain/terrain_3", { 0.62f, 0.55f, 0.38f }, 256, 256 }
+			TerrainLayer{ "Ground", "textures/terrain/terrain_0", { 0.30f, 0.45f, 0.24f }, 256, 256, 256.0f, "" },
+			TerrainLayer{ "Rock", "textures/terrain/terrain_1", { 0.48f, 0.48f, 0.45f }, 256, 256, 256.0f, "" },
+			TerrainLayer{ "Dirt", "textures/terrain/terrain_2", { 0.42f, 0.32f, 0.22f }, 256, 256, 256.0f, "" },
+			TerrainLayer{ "Sand", "textures/terrain/terrain_3", { 0.62f, 0.55f, 0.38f }, 256, 256, 256.0f, "" }
 		};
 		return material;
 	}
@@ -1545,13 +1580,13 @@ namespace easygen
 		m_dirty = true;
 	}
 
-	void Terrain::resize(int cellsX, int cellsY, double minX, double minY, double widthX, double widthY, bool lockShape, double baseHeight, int alignX, int alignY)
+	void Terrain::resize(int cellsX, int cellsY, double minX, double minY, double widthX, double widthY, bool lockShape, double baseHeight, int alignX, int alignY, bool preservePainting)
 	{
 		cellsX = std::max(1, cellsX);
 		cellsY = std::max(1, cellsY);
 		widthX = std::max(1.0, widthX);
 		widthY = std::max(1.0, widthY);
-		if (!lockShape || !valid())
+		if (!valid())
 		{
 			reset(cellsX, cellsY, minX, minY, minX + widthX, minY + widthY, baseHeight);
 			return;
@@ -1560,44 +1595,81 @@ namespace easygen
 		const Terrain old = *this;
 		const double oldWidth = old.maxX() - old.minX();
 		const double oldHeight = old.maxY() - old.minY();
-		double offsetX = 0.0;
-		double offsetY = 0.0;
-		double signX = 1.0;
-		double signY = 1.0;
+		double newMinX = old.minX();
+		double newMinY = old.minY();
 		if (widthX >= oldWidth)
 		{
-			offsetX = alignX == 0 ? 0.0 : (alignX == 1 ? (widthX - oldWidth) * 0.5 : widthX - oldWidth);
-			signX = -1.0;
+			const double extra = widthX - oldWidth;
+			if (alignX == 1)
+			{
+				newMinX = old.minX() - extra * 0.5;
+			}
+			else if (alignX == 2)
+			{
+				newMinX = old.minX() - extra;
+			}
 		}
 		else
 		{
-			offsetX = alignX == 0 ? 0.0 : (alignX == 1 ? (oldWidth - widthX) * 0.5 : oldWidth - widthX);
+			const double removed = oldWidth - widthX;
+			if (alignX == 1)
+			{
+				newMinX = old.minX() + removed * 0.5;
+			}
+			else if (alignX == 2)
+			{
+				newMinX = old.minX() + removed;
+			}
 		}
 		if (widthY >= oldHeight)
 		{
-			offsetY = alignY == 0 ? 0.0 : (alignY == 1 ? (widthY - oldHeight) * 0.5 : widthY - oldHeight);
-			signY = -1.0;
+			const double extra = widthY - oldHeight;
+			if (alignY == 1)
+			{
+				newMinY = old.minY() - extra * 0.5;
+			}
+			else if (alignY == 2)
+			{
+				newMinY = old.minY() - extra;
+			}
 		}
 		else
 		{
-			offsetY = alignY == 0 ? 0.0 : (alignY == 1 ? (oldHeight - widthY) * 0.5 : oldHeight - widthY);
+			const double removed = oldHeight - widthY;
+			if (alignY == 1)
+			{
+				newMinY = old.minY() + removed * 0.5;
+			}
+			else if (alignY == 2)
+			{
+				newMinY = old.minY() + removed;
+			}
 		}
 
-		reset(cellsX, cellsY, minX, minY, minX + widthX, minY + widthY, baseHeight);
+		reset(cellsX, cellsY, newMinX, newMinY, newMinX + widthX, newMinY + widthY, baseHeight);
+		if (!lockShape && !preservePainting)
+		{
+			m_dirty = true;
+			return;
+		}
 		for (int y = 0; y <= m_cellsY; ++y)
 		{
 			for (int x = 0; x <= m_cellsX; ++x)
 			{
 				const double newX = m_minX + static_cast<double>(x) * cellWidth();
 				const double newY = m_minY + static_cast<double>(y) * cellHeight();
-				const double oldX = old.minX() + (newX - m_minX) + signX * offsetX;
-				const double oldY = old.minY() + (newY - m_minY) + signY * offsetY;
-				if (oldX >= old.minX() && oldX <= old.maxX() && oldY >= old.minY() && oldY <= old.maxY())
+				if (newX >= old.minX() && newX <= old.maxX() && newY >= old.minY() && newY <= old.maxY())
 				{
-					setHeight(x, y, old.heightAt(oldX, oldY));
-					const int sourceX = std::clamp(static_cast<int>(std::lround((oldX - old.minX()) / old.cellWidth())), 0, old.cellsX());
-					const int sourceY = std::clamp(static_cast<int>(std::lround((oldY - old.minY()) / old.cellHeight())), 0, old.cellsY());
-					setLayer(x, y, old.layerAt(sourceX, sourceY));
+					if (lockShape)
+					{
+						setHeight(x, y, old.heightAt(newX, newY));
+					}
+					if (preservePainting)
+					{
+						const int sourceX = std::clamp(static_cast<int>(std::lround((newX - old.minX()) / old.cellWidth())), 0, old.cellsX());
+						const int sourceY = std::clamp(static_cast<int>(std::lround((newY - old.minY()) / old.cellHeight())), 0, old.cellsY());
+						setLayer(x, y, old.layerAt(sourceX, sourceY));
+					}
 				}
 			}
 		}

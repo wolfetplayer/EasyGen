@@ -86,6 +86,7 @@ namespace
 	struct ModelAsset
 	{
 		std::string          path;
+		std::string          sourcePath;
 		std::string          name;
 		easygen::Md3Model    model;
 	};
@@ -221,9 +222,10 @@ namespace
 		std::vector<UndoState>            redoStack;
 		bool                              openHeightmapImportPopup = false;
 		std::string                       windowTitle;
-		bool                              terrainLockShape = false;
-		int                               terrainAlignX = 1;
-		int                               terrainAlignY = 1;
+		bool                              terrainLockShape = true;
+		bool                              terrainPreservePainting = true;
+		int                               terrainAlignX = 0;
+		int                               terrainAlignY = 0;
 		float                             terrainMaxHeight = 0.0f;
 		int                               posterizeLevels = 8;
 		bool                              mirrorEnlarge = false;
@@ -297,6 +299,7 @@ namespace
 		char                              exportGridsize[64]{};
 		char                              exportSkyShader[128]{};
 		bool                              openExportPopup = false;
+		bool                              openShaderOnlyPopup = false;
 		bool                              openShaderPreview = false;
 		std::string                       shaderPreviewText;
 		std::vector<char>                 shaderPreviewBuffer;
@@ -308,6 +311,26 @@ namespace
 		int                               viewport[4]{};
 		bool                              matricesValid = false;
 	};
+
+	const char* const kSurfaceStepItems =
+		"Default\0None\0No Steps\0Metal Steps\0Wood Steps\0Grass Steps\0"
+		"Gravel Steps\0Carpet Steps\0Snow Steps\0Roof Steps\0";
+	const char* const kSurfaceStepValues[] = {
+		"", "none", "nosteps", "metalsteps", "woodsteps",
+		"grasssteps", "gravelsteps", "carpetsteps", "snowsteps", "roofsteps"
+	};
+
+	int surfaceStepIndex(const std::string& value)
+	{
+		for (int i = 0; i < static_cast<int>(sizeof(kSurfaceStepValues) / sizeof(kSurfaceStepValues[0])); ++i)
+		{
+			if (value == kSurfaceStepValues[i])
+			{
+				return i;
+			}
+		}
+		return 0;
+	}
 
 	int  addModelAsset(AppState& app, const std::string& path, std::string& error);
 	void loadReferenceModels(AppState& app);
@@ -795,12 +818,30 @@ namespace
 		if (!modelPath.is_absolute() && app.textureRoot[0] != '\0')
 		{
 			std::error_code code;
-			const std::filesystem::path direct = std::filesystem::path(app.textureRoot) / modelPath;
+			const std::filesystem::path root(app.textureRoot);
+			const std::filesystem::path direct = root / modelPath;
 			if (std::filesystem::is_regular_file(direct, code))
 			{
 				return direct;
 			}
-			return std::filesystem::path(app.textureRoot) / "models" / modelPath;
+			const std::string normalized = easygen::normalizeModelExportPath(modelPath.generic_string(), app.textureRoot);
+			if (!normalized.empty())
+			{
+				const std::filesystem::path normalizedPath = root / normalized;
+				if (std::filesystem::is_regular_file(normalizedPath, code))
+				{
+					return normalizedPath;
+				}
+			}
+			if (modelPath.generic_string().rfind("models/", 0) != 0)
+			{
+				const std::filesystem::path prefixed = root / "models" / modelPath;
+				if (std::filesystem::is_regular_file(prefixed, code))
+				{
+					return prefixed;
+				}
+			}
+			return direct;
 		}
 		return modelPath;
 	}
@@ -836,19 +877,83 @@ namespace
 	{
 		app.modelInstances.clear();
 		app.selectedModelInstance = -1;
+		int missing = 0;
 		for (const easygen::Project::Model& model : models)
 		{
-			const std::filesystem::path candidate = resolveModelFile(app, model.path);
-			std::error_code code;
-			if (!std::filesystem::is_regular_file(candidate, code))
-			{
-				continue;
-			}
 			std::string error;
-			const int assetIndex = addModelAsset(app, candidate.string(), error);
+			int assetIndex = -1;
+			const auto tryFile = [&](const std::string& candidatePath) -> int {
+				if (candidatePath.empty())
+				{
+					return -1;
+				}
+				const std::filesystem::path candidate = resolveModelFile(app, candidatePath);
+				std::error_code code;
+				if (!std::filesystem::is_regular_file(candidate, code))
+				{
+					return -1;
+				}
+				return addModelAsset(app, candidate.string(), error);
+			};
+			if (!model.sourcePath.empty())
+			{
+				assetIndex = tryFile(model.sourcePath);
+			}
 			if (assetIndex < 0)
 			{
-				continue;
+				assetIndex = tryFile(model.path);
+			}
+			if (assetIndex < 0)
+			{
+				std::vector<unsigned char> data;
+				if (app.textureLibrary.loadModelData(model.path, data))
+				{
+					easygen::Md3Model md3;
+					if (md3.loadFromMemory(data, model.path, error))
+					{
+						ModelAsset asset;
+						asset.path = easygen::normalizeModelExportPath(model.path, app.textureRoot);
+						asset.sourcePath = model.path;
+						asset.name = std::filesystem::path(model.path).filename().string();
+						asset.model = std::move(md3);
+						for (std::size_t i = 0; i < app.modelAssets.size(); ++i)
+						{
+							if (app.modelAssets[i].path == asset.path)
+							{
+								assetIndex = static_cast<int>(i);
+								break;
+							}
+						}
+						if (assetIndex < 0)
+						{
+							app.modelAssets.push_back(std::move(asset));
+							assetIndex = static_cast<int>(app.modelAssets.size()) - 1;
+						}
+					}
+				}
+			}
+			if (assetIndex < 0)
+			{
+				// Keep the instance alive even if the model file cannot be found.
+				// Loading the same game-relative model later will relink it.
+				ModelAsset placeholder;
+				placeholder.path = model.path;
+				placeholder.sourcePath = model.sourcePath;
+				placeholder.name = std::filesystem::path(model.path).filename().string();
+				for (std::size_t i = 0; i < app.modelAssets.size(); ++i)
+				{
+					if (app.modelAssets[i].path == placeholder.path)
+					{
+						assetIndex = static_cast<int>(i);
+						break;
+					}
+				}
+				if (assetIndex < 0)
+				{
+					app.modelAssets.push_back(std::move(placeholder));
+					assetIndex = static_cast<int>(app.modelAssets.size()) - 1;
+				}
+				++missing;
 			}
 			ModelInstance instance;
 			instance.assetIndex = assetIndex;
@@ -856,6 +961,11 @@ namespace
 			instance.yaw = model.yaw;
 			instance.scale = model.scale;
 			app.modelInstances.push_back(instance);
+		}
+		if (missing > 0)
+		{
+			app.status += " (" + std::to_string(missing) + " model instance" + (missing == 1 ? "" : "s") +
+			              " missing; load the model file again to relink)";
 		}
 	}
 
@@ -1121,7 +1231,8 @@ namespace
 				app.modelAssets[static_cast<std::size_t>(instance.assetIndex)].path,
 				instance.origin,
 				instance.yaw,
-				instance.scale
+				instance.scale,
+				app.modelAssets[static_cast<std::size_t>(instance.assetIndex)].sourcePath
 			});
 		}
 		for (const easygen::TerrainModifier& modifier : app.modifierStack)
@@ -1478,9 +1589,10 @@ namespace
 		app.hideUtility = true;
 		app.referenceOpacity = 0.78f;
 		app.writeMaterialFiles = true;
-		app.terrainLockShape = false;
-		app.terrainAlignX = 1;
-		app.terrainAlignY = 1;
+		app.terrainLockShape = true;
+		app.terrainPreservePainting = true;
+		app.terrainAlignX = 0;
+		app.terrainAlignY = 0;
 		app.terrainMaxHeight = 0.0f;
 		app.modifierPreview = false;
 		app.modifierPreviewDirty = false;
@@ -2011,12 +2123,13 @@ namespace
 			app.terrainLockShape,
 			app.terrainOriginZ,
 			app.terrainAlignX,
-			app.terrainAlignY);
+			app.terrainAlignY,
+			app.terrainPreservePainting);
 		const int repairedThreeLayerTriangles = repairTerrainThreeLayerTriangles(app.terrain);
 		syncTerrainFields(app);
 		app.dirty = true;
 		updateWindowTitle(app);
-		app.status = app.terrainLockShape ? "Applied terrain size with preserved shape" : "Applied terrain size";
+		app.status = app.terrainLockShape ? "Applied terrain size with preserved shape" : "Applied terrain size (heights reset to Origin Z)";
 		if (repairedThreeLayerTriangles > 0)
 		{
 			app.status += " (repaired " + std::to_string(repairedThreeLayerTriangles) + " three-layer triangle" +
@@ -2087,7 +2200,8 @@ namespace
 				lockShape,
 				baseHeight,
 				app.terrainAlignX,
-				app.terrainAlignY);
+				app.terrainAlignY,
+				app.terrainPreservePainting);
 		}
 		app.terrain.translate(originX - base.minX(), originY - base.minY(), 0.0);
 		if (!sizeChanged || lockShape)
@@ -2591,17 +2705,7 @@ namespace
 
 	std::string modelExportPath(const AppState& app, const std::string& path)
 	{
-		const std::filesystem::path modelPath(path);
-		if (app.textureRoot[0] != '\0')
-		{
-			std::error_code code;
-			const std::filesystem::path relative = std::filesystem::relative(modelPath, std::filesystem::path(app.textureRoot), code);
-			if (!code && !relative.empty() && relative.generic_string().rfind("..", 0) != 0)
-			{
-				return relative.generic_string();
-			}
-		}
-		return modelPath.generic_string();
+		return easygen::normalizeModelExportPath(path, app.textureRoot);
 	}
 
 	int addModelAsset(AppState& app, const std::string& path, std::string& error)
@@ -2611,11 +2715,24 @@ namespace
 		{
 			if (app.modelAssets[i].path == exportPath)
 			{
+				// A model that was missing when a project was opened is kept as a
+				// placeholder. Loading the same export path again relinks it.
+				if (!app.modelAssets[i].model.surfaces.empty())
+				{
+					return static_cast<int>(i);
+				}
+				if (!app.modelAssets[i].model.load(path, error))
+				{
+					return -1;
+				}
+				app.modelAssets[i].sourcePath = path;
+				app.modelAssets[i].name = std::filesystem::path(path).filename().string();
 				return static_cast<int>(i);
 			}
 		}
 		ModelAsset asset;
 		asset.path = exportPath;
+		asset.sourcePath = path;
 		asset.name = std::filesystem::path(path).filename().string();
 		if (!asset.model.load(path, error))
 		{
@@ -2653,6 +2770,18 @@ namespace
 		{
 			return;
 		}
+		bool wasPlaceholder = false;
+		{
+			const std::string exportPath = modelExportPath(app, path);
+			for (const ModelAsset& asset : app.modelAssets)
+			{
+				if (asset.path == exportPath && asset.model.surfaces.empty())
+				{
+					wasPlaceholder = true;
+					break;
+				}
+			}
+		}
 		std::string error;
 		const int assetIndex = addModelAsset(app, path, error);
 		if (assetIndex < 0)
@@ -2661,7 +2790,7 @@ namespace
 			app.status = "Failed to load model: " + error;
 			return;
 		}
-		if (!app.planterMode)
+		if (!app.planterMode && !wasPlaceholder)
 		{
 			addModelInstance(app, assetIndex);
 		}
@@ -3133,18 +3262,25 @@ namespace
 	int loadModelFromBrowserEntry(AppState& app, const std::string& name, std::string& error, bool placeInstance)
 	{
 		const std::string exportPath = modelExportPath(app, name);
+		int existing = -1;
 		for (std::size_t i = 0; i < app.modelAssets.size(); ++i)
 		{
 			if (app.modelAssets[i].path == exportPath)
 			{
-				setPlanterAssetSelected(app, static_cast<int>(i), true);
-				if (placeInstance)
-				{
-					addModelInstance(app, static_cast<int>(i));
-				}
-				return static_cast<int>(i);
+				existing = static_cast<int>(i);
+				break;
 			}
 		}
+		if (existing >= 0 && !app.modelAssets[static_cast<std::size_t>(existing)].model.surfaces.empty())
+		{
+			setPlanterAssetSelected(app, existing, true);
+			if (placeInstance)
+			{
+				addModelInstance(app, existing);
+			}
+			return existing;
+		}
+		const bool wasPlaceholder = existing >= 0;
 		std::vector<unsigned char> data;
 		if (!app.textureLibrary.loadModelData(name, data))
 		{
@@ -3156,8 +3292,22 @@ namespace
 		{
 			return -1;
 		}
+		if (existing >= 0)
+		{
+			ModelAsset& asset = app.modelAssets[static_cast<std::size_t>(existing)];
+			asset.model = std::move(model);
+			asset.sourcePath = name;
+			asset.name = std::filesystem::path(name).filename().string();
+			setPlanterAssetSelected(app, existing, true);
+			if (placeInstance && !wasPlaceholder)
+			{
+				addModelInstance(app, existing);
+			}
+			return existing;
+		}
 		ModelAsset asset;
 		asset.path = exportPath;
+		asset.sourcePath = name;
 		asset.name = std::filesystem::path(name).filename().string();
 		asset.model = std::move(model);
 		app.modelAssets.push_back(std::move(asset));
@@ -4836,7 +4986,7 @@ namespace
 					}
 					if (ImGui::MenuItem("Shader Only", nullptr, false, app.terrain.valid()))
 					{
-						exportShaderOnly(app);
+						app.openShaderOnlyPopup = true;
 					}
 					if (ImGui::MenuItem("Heightmap (BMP)...", nullptr, false, app.terrain.valid()))
 					{
@@ -4978,6 +5128,44 @@ namespace
 			ImGui::EndPopup();
 		}
 
+		if (app.openShaderOnlyPopup)
+		{
+			ImGui::OpenPopup("Export Shader Only");
+			app.openShaderOnlyPopup = false;
+		}
+		if (ImGui::BeginPopupModal("Export Shader Only", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+		{
+			ImGui::TextUnformatted("Choose the shader template to export:");
+			ImGui::RadioButton("Standard", &app.exportShaderTemplate, 0);
+			ImGui::RadioButton("Q3Map2", &app.exportShaderTemplate, 1);
+			ImGui::RadioButton("WolfET", &app.exportShaderTemplate, 2);
+			ImGui::Separator();
+			const std::string shaderFile = app.terrainShaderFile[0] == '\0' ? "terrain.shader" : app.terrainShaderFile;
+			const std::filesystem::path target = std::filesystem::path(app.materialOutputRoot) / "scripts" / shaderFile;
+			ImGui::TextDisabled("Target: %s", target.string().c_str());
+			if (app.useCustomShader)
+			{
+				ImGui::TextDisabled("Custom shader override is enabled; the selected template will not be used.");
+			}
+			if (app.materialOutputRoot[0] == '\0')
+			{
+				ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "Set a Material root in the export dialog first.");
+			}
+			ImGui::Separator();
+			ImGui::BeginDisabled(app.materialOutputRoot[0] == '\0');
+			if (ImGui::Button("Export"))
+			{
+				ImGui::CloseCurrentPopup();
+				exportShaderOnly(app);
+			}
+			ImGui::EndDisabled();
+			ImGui::SameLine();
+			if (ImGui::Button("Cancel"))
+			{
+				ImGui::CloseCurrentPopup();
+			}
+			ImGui::EndPopup();
+		}
 		if (app.openExportPopup)
 		{
 			ImGui::OpenPopup("Export Terrain");
@@ -5055,7 +5243,7 @@ namespace
 			if (ImGui::Button("Export Shader Only"))
 			{
 				ImGui::CloseCurrentPopup();
-				exportShaderOnly(app);
+				app.openShaderOnlyPopup = true;
 			}
 			ImGui::SameLine();
 			if (ImGui::Button("Cancel"))
@@ -5567,6 +5755,43 @@ namespace
 				endTerrainFieldEdit(app);
 			}
 		};
+		ImGui::Checkbox("Preserve terrain shape", &app.terrainLockShape);
+		if (ImGui::IsItemHovered())
+		{
+			ImGui::SetTooltip(
+				"Keep existing heights when resizing.\n"
+				"New area created by extending is filled with Origin Z.\n"
+				"Uncheck to reset all heights to Origin Z.");
+		}
+		if (!app.terrainLockShape)
+		{
+			ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.32f, 1.0f), "Resizing will reset all heights to Origin Z.");
+		}
+		ImGui::Checkbox("Preserve painting", &app.terrainPreservePainting);
+		if (ImGui::IsItemHovered())
+		{
+			ImGui::SetTooltip(
+				"Keep existing layer painting at the same position when resizing.\n"
+				"Uncheck to clear all layer painting to layer 0.");
+		}
+		if (!app.terrainPreservePainting)
+		{
+			ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.32f, 1.0f), "Resizing will reset layer painting to layer 0.");
+		}
+		ImGui::Combo("X align", &app.terrainAlignX, "Left\0Center\0Right\0");
+		if (ImGui::IsItemHovered())
+		{
+			ImGui::SetTooltip(
+				"Which side new area is added to or cropped from when resizing in X.\n"
+				"Existing terrain stays at the same world position.");
+		}
+		ImGui::Combo("Y align", &app.terrainAlignY, "Bottom\0Center\0Top\0");
+		if (ImGui::IsItemHovered())
+		{
+			ImGui::SetTooltip(
+				"Which side new area is added to or cropped from when resizing in Y.\n"
+				"Existing terrain stays at the same world position.");
+		}
 		terrainFloatSlider("Width X", &app.terrainWidthX, 64.0f, 65536.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
 		terrainFloatSlider("Width Y", &app.terrainWidthY, 64.0f, 65536.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
 		terrainFloatSlider("Origin X", &app.terrainOriginX, -65536.0f, 65536.0f, "%.0f");
@@ -5575,16 +5800,13 @@ namespace
 		terrainIntSlider("Cells X", &app.terrainCellsX, 2, 512);
 		terrainIntSlider("Cells Y", &app.terrainCellsY, 2, 512);
 		ImGui::TextWrapped("Cells X/Y = quads per axis (2..512). Each quad is 2 triangles and exports as 2 brushes.");
-		ImGui::Checkbox("Lock terrain shape", &app.terrainLockShape);
-		ImGui::Combo("X align", &app.terrainAlignX, "Left\0Center\0Right\0");
-		ImGui::Combo("Y align", &app.terrainAlignY, "Bottom\0Center\0Top\0");
 		if (ImGui::Button("Apply Size"))
 		{
 			applyTerrainSize(app);
 		}
 		if (ImGui::IsItemHovered())
 		{
-			ImGui::SetTooltip(app.terrainLockShape ? "Resizes and keeps the terrain shape" : "Resets heights to Origin Z");
+			ImGui::SetTooltip("Apply the width, height, and cell-count changes.");
 		}
 		ImGui::SameLine();
 		ImGui::BeginDisabled(!app.hasReference);
@@ -6124,6 +6346,32 @@ namespace
 				app.dirty = true;
 				updateWindowTitle(app);
 			}
+			const std::string stepsBefore = layer.surfaceSteps;
+			int stepsIndex = surfaceStepIndex(layer.surfaceSteps);
+			ImGui::TextUnformatted("Surface steps");
+			ImGui::SameLine();
+			ImGui::SetNextItemWidth(std::max(60.0f, ImGui::GetContentRegionAvail().x));
+			if (ImGui::Combo("##surface-steps", &stepsIndex, kSurfaceStepItems))
+			{
+				const int count = static_cast<int>(sizeof(kSurfaceStepValues) / sizeof(kSurfaceStepValues[0]));
+				layer.surfaceSteps = kSurfaceStepValues[std::clamp(stepsIndex, 0, count - 1)];
+				app.dirty = true;
+				updateWindowTitle(app);
+			}
+			const bool stepsActivated = ImGui::IsItemActivated();
+			if (ImGui::IsItemHovered())
+			{
+				ImGui::SetTooltip(
+					"Surfaceparm steps used for footstep sounds.\n"
+					"Default keeps the template's legacy behavior (grass for WolfET, none for other templates).\n"
+					"Blend shaders use the higher layer's steps.");
+			}
+			if (stepsActivated)
+			{
+				UndoState state{ app.terrain, app.material, app.activeLayer, app.modelInstances, app.selectedModelInstance };
+				state.material.layers[static_cast<std::size_t>(i)].surfaceSteps = stepsBefore;
+				pushUndoState(app, std::move(state));
+			}
 			ImGui::PopID();
 		}
 		if (ImGui::Button("Add Layer") && app.material.layers.size() < app.layerTextureBuffers.size())
@@ -6253,7 +6501,7 @@ namespace
 		}
 		if (ImGui::Button("Export Shader Only"))
 		{
-			exportShaderOnly(app);
+			app.openShaderOnlyPopup = true;
 		}
 		}
 

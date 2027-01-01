@@ -50,6 +50,9 @@ namespace easygen
 			Vec3        origin;
 			double      yaw = 0.0;
 			double      scale = 1.0;
+			// Original file or archive path used to load the model. path remains the
+			// game-relative path written to misc_model entities.
+			std::string sourcePath;
 		};
 		std::vector<Model> models;
 		struct Modifier

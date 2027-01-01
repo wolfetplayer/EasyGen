@@ -41,4 +41,9 @@ namespace easygen
 		bool load(const std::string& path, std::string& error);
 		bool loadFromMemory(const std::vector<unsigned char>& data, const std::string& label, std::string& error);
 	};
+
+	// Convert a model file path into the game-relative path used by misc_model.
+	// Prefers the last "models" directory component, then textureRoot-relative
+	// paths, then a known game root folder. Always returns forward slashes.
+	std::string normalizeModelExportPath(const std::string& path, const std::string& textureRoot = {});
 }

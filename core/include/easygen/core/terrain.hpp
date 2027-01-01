@@ -44,6 +44,9 @@ namespace easygen
 		// The viewport preview and the exported shaders both use this value, so
 		// the in-game tiling matches what is shown in EasyGen.
 		float                 textureScale = 256.0f;
+		// Surfaceparm used for footstep sounds, e.g. "grasssteps", "snowsteps",
+		// "metalsteps", or "nosteps". Empty keeps the template's legacy default.
+		std::string           surfaceSteps;
 	};
 
 	struct TerrainMaterial
@@ -102,7 +105,10 @@ namespace easygen
 		void   flipY();
 		void   mirrorX(bool enlarge);
 		void   mirrorY(bool enlarge);
-		void   resize(int cellsX, int cellsY, double minX, double minY, double widthX, double widthY, bool lockShape, double baseHeight, int alignX, int alignY);
+		// For a valid terrain, existing world coordinates stay fixed and alignX/alignY
+		// decide which side new area is added to or cropped from. minX/minY are only
+		// used when creating the first terrain.
+		void   resize(int cellsX, int cellsY, double minX, double minY, double widthX, double widthY, bool lockShape, double baseHeight, int alignX, int alignY, bool preservePainting = true);
 		void   setMaxHeight(double newMaxHeight);
 		void   translate(double dx, double dy, double dz);
 		bool   dirty() const { return m_dirty; }
