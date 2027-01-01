@@ -72,7 +72,7 @@ build/mingw-debug/cli/easygen-cli.exe mesh path/to/map.map
 - MD3 model browser for loose files and `.pk3` archives with textured previews, placement, rendering, `misc_model` export, and a multi-model tree planter with terrain snapping, spacing, slope limits, and scale ranges
 - Terrain operations: flip, mirror, locked/aligned resize, origin tools, triangle swap/exclude
 - Existing terrain import from `.map` terrain brushes
-- Tabbed Map/Material/Shader export dialog with standard, Q3Map2, and WolfET shader templates
+- Tabbed Map/Material/Shader export dialog with standard, Q3Map2, and WolfET shader templates, plus shader-only re-export
 - Project save/open, undo/redo, autosave recovery, recent files, and preferences
 - Four UI themes, adjustable UI scale, viewport overlays, and in-app controls help
 

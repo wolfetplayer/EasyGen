@@ -162,21 +162,24 @@ namespace easygen
 			const double cellX = std::max(1.0, terrain.cellWidth());
 			const double cellY = std::max(1.0, terrain.cellHeight());
 			const TerrainLayer& baseLayer = material.layers.front();
-			const double scaleX = 0.125 * std::max(1, baseLayer.width) / cellX;
-			const double scaleY = 0.125 * std::max(1, baseLayer.height) / cellY;
 			std::ostringstream out;
 			out << std::fixed << std::setprecision(6);
 
-			auto layerFactor = [&](const TerrainLayer& layer) {
-				const double reference = std::max(1.0, static_cast<double>(material.referenceTextureScale));
-				const double scale = std::max(1.0, static_cast<double>(layer.textureScale));
-				return reference / scale;
-			};
-			auto writeTcmodFactor = [&](const TerrainLayer& layer) {
-				const double factor = layerFactor(layer);
-				if (std::fabs(factor - 1.0) > 1e-6)
+			// Terrain brushes use the common/terrain shader, which q3map2 projects
+			// with its default 64px image and the 0.5 brush texture scale. The
+			// compiled terrain texture coordinates are therefore world / 32 for every
+			// layer. Layer shader directives such as q3map_tcGen and
+			// q3map_texturesize do not change those terrain UVs, so the tcmod scale
+			// must compensate from this fixed base for all templates. The viewport
+			// repeats each layer every textureScale world units.
+			constexpr double terrainUvBase = 32.0;
+			auto writeTcmodScale = [&](const TerrainLayer& layer, double baseS, double baseT) {
+				const double tile = std::max(1.0, static_cast<double>(layer.textureScale));
+				const double factorS = baseS / tile;
+				const double factorT = baseT / tile;
+				if (std::fabs(factorS - 1.0) > 1e-6 || std::fabs(factorT - 1.0) > 1e-6)
 				{
-					out << "\t\ttcmod scale " << factor << ' ' << factor << "\n";
+					out << "\t\ttcmod scale " << factorS << ' ' << factorT << "\n";
 				}
 			};
 
@@ -194,7 +197,7 @@ namespace easygen
 					out << "\tq3map_tcGen ivector ( " << sgen << " 0 0 ) ( 0 " << tgen << " 0 )\n";
 					out << "\t{\n";
 					out << "\t\tmap " << normalizeTexturePath(material.layers[i].texture, static_cast<int>(i)) << "\n";
-					writeTcmodFactor(material.layers[i]);
+					writeTcmodScale(material.layers[i], terrainUvBase, terrainUvBase);
 					out << "\t}\n";
 					out << "\t{\n";
 					out << "\t\tmap $lightmap\n";
@@ -215,11 +218,11 @@ namespace easygen
 						out << "\tq3map_tcGen ivector ( " << sgen << " 0 0 ) ( 0 " << tgen << " 0 )\n";
 						out << "\t{\n";
 						out << "\t\tmap " << normalizeTexturePath(material.layers[i].texture, static_cast<int>(i)) << "\n";
-						writeTcmodFactor(material.layers[i]);
+						writeTcmodScale(material.layers[i], terrainUvBase, terrainUvBase);
 						out << "\t}\n";
 						out << "\t{\n";
 						out << "\t\tmap " << normalizeTexturePath(material.layers[j].texture, static_cast<int>(j)) << "\n";
-						writeTcmodFactor(material.layers[j]);
+						writeTcmodScale(material.layers[j], terrainUvBase, terrainUvBase);
 						out << "\t\talphaGen vertex\n";
 						out << "\t\tblendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA\n";
 						out << "\t}\n";
@@ -235,7 +238,7 @@ namespace easygen
 				out << "{\n";
 				out << "\t{\n";
 				out << "\t\tmap " << normalizeTexturePath(baseLayer.texture, 0) << "\n";
-				writeTcmodFactor(baseLayer);
+				writeTcmodScale(baseLayer, terrainUvBase, terrainUvBase);
 				out << "\t\trgbGen vertex\n";
 				out << "\t}\n";
 				out << "}\n";
@@ -261,7 +264,7 @@ namespace easygen
 					out << "\tsurfaceparm grasssteps\n";
 					out << "\t{\n";
 					out << "\t\tmap " << normalizeTexturePath(material.layers[i].texture, static_cast<int>(i)) << "\n";
-					writeTcmodFactor(material.layers[i]);
+					writeTcmodScale(material.layers[i], terrainUvBase, terrainUvBase);
 					out << "\t}\n";
 					out << "\t{\n";
 					out << "\t\tmap $lightmap\n";
@@ -281,11 +284,11 @@ namespace easygen
 						out << "\tsurfaceparm grasssteps\n";
 						out << "\t{\n";
 						out << "\t\tmap " << normalizeTexturePath(material.layers[i].texture, static_cast<int>(i)) << "\n";
-						writeTcmodFactor(material.layers[i]);
+						writeTcmodScale(material.layers[i], terrainUvBase, terrainUvBase);
 						out << "\t}\n";
 						out << "\t{\n";
 						out << "\t\tmap " << normalizeTexturePath(material.layers[j].texture, static_cast<int>(j)) << "\n";
-						writeTcmodFactor(material.layers[j]);
+						writeTcmodScale(material.layers[j], terrainUvBase, terrainUvBase);
 						out << "\t\tblendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA\n";
 						out << "\t\talphaGen vertex\n";
 						out << "\t}\n";
@@ -301,18 +304,16 @@ namespace easygen
 
 			for (std::size_t i = 0; i < material.layers.size(); ++i)
 			{
-				const double factor = layerFactor(material.layers[i]);
-				const double layerScaleX = scaleX * factor;
-				const double layerScaleY = scaleY * factor;
+				const TerrainLayer& layer = material.layers[i];
 				out << "textures/" << shaderBase << '_' << i << "\n";
 				out << "{\n";
 				out << "\tsurfaceparm nolightmap\n";
 				out << "\tq3map_novertexshadows\n";
 				out << "\tq3map_forcesunlight\n";
 				out << "\t{\n";
-				out << "\t\tmap " << normalizeTexturePath(material.layers[i].texture, static_cast<int>(i)) << "\n";
+				out << "\t\tmap " << normalizeTexturePath(layer.texture, static_cast<int>(i)) << "\n";
 				out << "\t\trgbGen vertex\n";
-				out << "\t\ttcmod scale " << layerScaleX << ' ' << layerScaleY << "\n";
+				writeTcmodScale(layer, terrainUvBase, terrainUvBase);
 				out << "\t}\n";
 				out << "}\n\n";
 			}
@@ -321,24 +322,24 @@ namespace easygen
 			{
 				for (std::size_t j = i + 1; j < material.layers.size(); ++j)
 				{
-					const double factorI = layerFactor(material.layers[i]);
-					const double factorJ = layerFactor(material.layers[j]);
+					const TerrainLayer& layerI = material.layers[i];
+					const TerrainLayer& layerJ = material.layers[j];
 					out << "textures/" << shaderBase << '_' << i << "to" << j << "\n";
 					out << "{\n";
 					out << "\tsurfaceparm nolightmap\n";
 					out << "\tq3map_novertexshadows\n";
 					out << "\tq3map_forcesunlight\n";
 					out << "\t{\n";
-					out << "\t\tmap " << normalizeTexturePath(material.layers[i].texture, static_cast<int>(i)) << "\n";
+					out << "\t\tmap " << normalizeTexturePath(layerI.texture, static_cast<int>(i)) << "\n";
 					out << "\t\trgbGen vertex\n";
 					out << "\t\talphaGen vertex\n";
-					out << "\t\ttcmod scale " << scaleX * factorI << ' ' << scaleY * factorI << "\n";
+					writeTcmodScale(layerI, terrainUvBase, terrainUvBase);
 					out << "\t}\n";
 					out << "\t{\n";
-					out << "\t\tmap " << normalizeTexturePath(material.layers[j].texture, static_cast<int>(j)) << "\n";
+					out << "\t\tmap " << normalizeTexturePath(layerJ.texture, static_cast<int>(j)) << "\n";
 					out << "\t\trgbGen vertex\n";
 					out << "\t\talphaGen vertex\n";
-					out << "\t\ttcmod scale " << scaleX * factorJ << ' ' << scaleY * factorJ << "\n";
+					writeTcmodScale(layerJ, terrainUvBase, terrainUvBase);
 					out << "\t\tblendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA\n";
 					out << "\t}\n";
 					out << "}\n\n";
@@ -353,8 +354,7 @@ namespace easygen
 			out << "\t{\n";
 			out << "\t\tmap " << normalizeTexturePath(baseLayer.texture, 0) << "\n";
 			out << "\t\trgbGen vertex\n";
-			const double baseFactor = layerFactor(baseLayer);
-			out << "\t\ttcmod scale " << scaleX * baseFactor << ' ' << scaleY * baseFactor << "\n";
+			writeTcmodScale(baseLayer, terrainUvBase, terrainUvBase);
 			out << "\t}\n";
 			out << "}\n";
 			return out.str();
@@ -1826,6 +1826,40 @@ namespace easygen
 		return true;
 	}
 
+	bool exportTerrainShader(const Terrain& terrain, const TerrainMaterial& material, const TerrainExportOptions& options, const std::string& materialRoot, const std::string& shaderFile, std::string& error)
+	{
+		if (material.layers.empty())
+		{
+			error = "terrain material has no layers";
+			return false;
+		}
+
+		const std::filesystem::path root = materialRoot.empty() ? std::filesystem::path(".") : std::filesystem::path(materialRoot);
+		const std::string shaderBase = options.shaderBase.empty() ? "terrain/easygen_terrain" : stripTexturePrefix(options.shaderBase);
+		const std::filesystem::path shaderPath = root / "scripts" / (shaderFile.empty() ? "terrain.shader" : shaderFile);
+		std::error_code code;
+		std::filesystem::create_directories(shaderPath.parent_path(), code);
+		if (code)
+		{
+			error = "cannot create shader folder: " + shaderPath.parent_path().string() + " (" + code.message() + ")";
+			return false;
+		}
+		std::ofstream out(shaderPath, std::ios::binary);
+		if (!out)
+		{
+			error = "cannot open shader file: " + shaderPath.string() +
+			        " (check that the material root exists on this computer and is writable)";
+			return false;
+		}
+		out << (options.shaderOverride.empty() ? buildShader(terrain, material, shaderBase, options.shaderTemplate) : options.shaderOverride);
+		if (!out)
+		{
+			error = "failed while writing shader file: " + shaderPath.string();
+			return false;
+		}
+		return true;
+	}
+
 	bool exportTerrainMaterial(const Terrain& terrain, const TerrainMaterial& material, const TerrainExportOptions& options, const std::string& materialRoot, const std::string& shaderFile, std::string& error)
 	{
 		if (material.layers.empty())
@@ -1844,21 +1878,6 @@ namespace easygen
 			return false;
 		}
 
-		const std::string shaderBase = options.shaderBase.empty() ? "terrain/easygen_terrain" : stripTexturePrefix(options.shaderBase);
-		const std::filesystem::path shaderPath = root / "scripts" / (shaderFile.empty() ? "terrain.shader" : shaderFile);
-		std::filesystem::create_directories(shaderPath.parent_path(), code);
-		std::ofstream out(shaderPath, std::ios::binary);
-		if (!out)
-		{
-			error = "cannot open shader file: " + shaderPath.string();
-			return false;
-		}
-		out << (options.shaderOverride.empty() ? buildShader(terrain, material, shaderBase, options.shaderTemplate) : options.shaderOverride);
-		if (!out)
-		{
-			error = "failed while writing shader file: " + shaderPath.string();
-			return false;
-		}
-		return true;
+		return exportTerrainShader(terrain, material, options, materialRoot, shaderFile, error);
 	}
 }

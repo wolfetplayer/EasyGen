@@ -381,6 +381,20 @@ namespace
 		return app.reference.hasGroundBounds ? app.reference.groundMaxBounds : app.reference.maxBounds;
 	}
 
+	std::filesystem::path gameRootForPath(const std::filesystem::path& path)
+	{
+		if (path.empty())
+		{
+			return {};
+		}
+		const std::filesystem::path parent = path.parent_path();
+		if (parent.empty())
+		{
+			return {};
+		}
+		return parent.filename().string() == "maps" ? parent.parent_path() : parent;
+	}
+
 	void fitCamera(AppState& app)
 	{
 		easygen::Vec3 minBounds{ -1024.0, -1024.0, -256.0 };
@@ -632,8 +646,7 @@ namespace
 			{
 				stem = referencePath.stem().string();
 			}
-			const std::filesystem::path parent = referencePath.parent_path();
-			root = parent.filename().string() == "maps" ? parent.parent_path() : parent;
+			root = gameRootForPath(referencePath);
 		}
 		std::snprintf(app.terrainTopShader, sizeof(app.terrainTopShader), "%s", "common/terrain");
 		std::snprintf(app.terrainShaderFolder, sizeof(app.terrainShaderFolder), "%s", stem.c_str());
@@ -954,6 +967,33 @@ namespace
 		return changed;
 	}
 
+	bool materialRootEditor(AppState& app, const char* browseLabel)
+	{
+		const ImGuiStyle& style = ImGui::GetStyle();
+		const float labelWidth = ImGui::CalcTextSize("Material root").x + style.ItemInnerSpacing.x;
+		const float buttonWidth = ImGui::CalcTextSize("Browse...").x + style.FramePadding.x * 2.0f;
+		const float inputWidth = std::max(
+			80.0f,
+			ImGui::GetContentRegionAvail().x - labelWidth - buttonWidth - style.ItemSpacing.x);
+		ImGui::SetNextItemWidth(inputWidth);
+		bool changed = ImGui::InputText("Material root", app.materialOutputRoot, sizeof(app.materialOutputRoot));
+		if (ImGui::IsItemHovered())
+		{
+			ImGui::SetTooltip("Game/mod folder. The shader is written to <Material root>/scripts/<Shader file>.");
+		}
+		ImGui::SameLine();
+		if (ImGui::Button(browseLabel))
+		{
+			const std::string root = browseFolderDialog("Select material output root");
+			if (!root.empty())
+			{
+				std::snprintf(app.materialOutputRoot, sizeof(app.materialOutputRoot), "%s", root.c_str());
+				changed = true;
+			}
+		}
+		return changed;
+	}
+
 	std::string saveFileDialog(const char* title, const char* filter, const std::string& suggested, const char* extension)
 	{
 		char file[MAX_PATH]{};
@@ -1217,6 +1257,23 @@ namespace
 		{
 			app.referencePath = resolvedReferencePath;
 		}
+		// Material and texture roots are stored as absolute paths. When the project
+		// is opened on another computer those paths may no longer exist, so relocate
+		// them to the folder of the resolved reference map or the project itself.
+		const std::string fallbackRoot = app.referencePath.empty() ? std::string() : gameRootForPath(app.referencePath).string();
+		std::string resolvedRoot;
+		bool materialRootMoved = false;
+		bool textureRootMoved = false;
+		if (easygen::resolveProjectPath(path, settings.materialOutputRoot, fallbackRoot, resolvedRoot))
+		{
+			materialRootMoved = resolvedRoot != settings.materialOutputRoot;
+			std::snprintf(app.materialOutputRoot, sizeof(app.materialOutputRoot), "%s", resolvedRoot.c_str());
+		}
+		if (easygen::resolveProjectPath(path, settings.textureRoot, fallbackRoot, resolvedRoot, false))
+		{
+			textureRootMoved = resolvedRoot != settings.textureRoot;
+			std::snprintf(app.textureRoot, sizeof(app.textureRoot), "%s", resolvedRoot.c_str());
+		}
 		app.referenceName = std::filesystem::path(app.referencePath).filename().string();
 		syncTerrainFields(app);
 		reloadTextures(app);
@@ -1233,6 +1290,14 @@ namespace
 		{
 			app.status = recovered ? "Recovered autosave" : "Opened project: " + std::filesystem::path(path).filename().string();
 		}
+		if (materialRootMoved)
+		{
+			app.status += " (material root relocated to " + std::string(app.materialOutputRoot) + ")";
+		}
+		else if (textureRootMoved)
+		{
+			app.status += " (texture root relocated to " + std::string(app.textureRoot) + ")";
+		}
 		if (project.models.empty())
 		{
 			loadReferenceModels(app);
@@ -1248,7 +1313,7 @@ namespace
 			pushUndoState(app, UndoState{ std::move(originalTerrain), app.material, app.activeLayer, app.modelInstances, app.selectedModelInstance });
 		}
 		app.projectPath = recovered ? std::string() : path;
-		app.dirty = recovered || repairedThreeLayerTriangles > 0;
+		app.dirty = recovered || repairedThreeLayerTriangles > 0 || materialRootMoved || textureRootMoved;
 		app.autosaveTimer = 0.0;
 		if (!recovered)
 		{
@@ -1894,6 +1959,38 @@ namespace
 			? "Exported terrain map, alphamap and shader: " + path
 			: "Exported terrain-only map: " + path;
 		std::cout << "Exported " << path << " (" << app.terrain.brushCount(app.exportAllTriangles) << " terrain brushes)\n";
+	}
+
+	void exportShaderOnly(AppState& app)
+	{
+		if (!app.terrain.valid())
+		{
+			showError(app, "Terrain is not initialized.");
+			return;
+		}
+		if (app.material.layers.empty())
+		{
+			showError(app, "Terrain material has no layers.");
+			return;
+		}
+		if (app.materialOutputRoot[0] == '\0')
+		{
+			showError(app, "Set a material output root before exporting the shader.");
+			return;
+		}
+
+		easygen::TerrainExportOptions options = makeExportOptions(app);
+		std::string error;
+		if (!easygen::exportTerrainShader(app.terrain, app.material, options, app.materialOutputRoot, app.terrainShaderFile, error))
+		{
+			showError(app, error);
+			app.status = "Failed to export shader: " + error;
+			return;
+		}
+		const std::string shaderFile = app.terrainShaderFile[0] == '\0' ? "terrain.shader" : app.terrainShaderFile;
+		const std::string shaderPath = (std::filesystem::path(app.materialOutputRoot) / "scripts" / shaderFile).string();
+		app.status = "Exported shader: " + shaderPath;
+		std::cout << "Exported shader " << shaderPath << "\n";
 	}
 
 	void applyTerrainSize(AppState& app)
@@ -4660,6 +4757,10 @@ namespace
 					{
 						app.openExportPopup = true;
 					}
+					if (ImGui::MenuItem("Shader Only", nullptr, false, app.terrain.valid()))
+					{
+						exportShaderOnly(app);
+					}
 					if (ImGui::MenuItem("Heightmap (BMP)...", nullptr, false, app.terrain.valid()))
 					{
 						exportHeightmap(app);
@@ -4840,10 +4941,14 @@ namespace
 				{
 					ImGui::Checkbox("Write alphamap + shader", &app.writeMaterialFiles);
 					ImGui::InputText("Top shader", app.terrainTopShader, sizeof(app.terrainTopShader));
-					ImGui::InputText("Material root", app.materialOutputRoot, sizeof(app.materialOutputRoot));
+					materialRootEditor(app, "Browse...##material-root");
 					ImGui::InputText("Shader folder", app.terrainShaderFolder, sizeof(app.terrainShaderFolder));
 					ImGui::InputText("Shader name", app.terrainShaderName, sizeof(app.terrainShaderName));
-					ImGui::InputText("Shader file", app.terrainShaderFile, sizeof(app.terrainShaderFile));
+					ImGui::InputText("Shader file name", app.terrainShaderFile, sizeof(app.terrainShaderFile));
+					if (ImGui::IsItemHovered())
+					{
+						ImGui::SetTooltip("File name written to <Material root>/scripts. The file is created automatically if it does not exist.");
+					}
 					ImGui::InputText("Alphamap", app.terrainAlphamap, sizeof(app.terrainAlphamap));
 					ImGui::EndTabItem();
 				}
@@ -4868,6 +4973,12 @@ namespace
 			{
 				ImGui::CloseCurrentPopup();
 				exportTerrain(app);
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Export Shader Only"))
+			{
+				ImGui::CloseCurrentPopup();
+				exportShaderOnly(app);
 			}
 			ImGui::SameLine();
 			if (ImGui::Button("Cancel"))
@@ -4930,7 +5041,7 @@ namespace
 			{
 				projectSettingsChanged = true;
 			}
-			projectSettingsChanged |= ImGui::InputText("Material root", app.materialOutputRoot, sizeof(app.materialOutputRoot));
+			projectSettingsChanged |= materialRootEditor(app, "Browse...##material-root-prefs");
 			projectSettingsChanged |= ImGui::SliderFloat("Fly speed", &app.flySpeed, 100.0f, 4000.0f, "%.0f");
 			ImGui::SliderFloat("Player height", &app.playerHeight, 16.0f, 256.0f, "%.0f");
 			ImGui::SliderFloat("Slope threshold", &app.slopeThreshold, 1.0f, 89.0f, "%.0f");
@@ -6062,6 +6173,10 @@ namespace
 		if (ImGui::Button("Export Alphamap..."))
 		{
 			exportAlphamap(app);
+		}
+		if (ImGui::Button("Export Shader Only"))
+		{
+			exportShaderOnly(app);
 		}
 		}
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- Exported shader texture scale now matches the EasyGen viewport for the Standard, Q3Map2, and WolfET templates. Terrain surfaces are compiled with a `common/terrain` UV base of world/32, so every layer now gets `tcmod scale 32 / textureScale` regardless of its texture dimensions. This fixes layers that were still scaled differently from each other.
+- Per-layer texture scale is now independent of the legacy global reference scale when shaders are exported.
+- Projects opened on another computer now relocate a missing material output root and texture root to the resolved reference map's game folder or the project folder instead of failing on a path from the old machine. The export dialog also has a Browse button for the material root, and shader export errors now report folder creation problems explicitly.
+
+### Export
+
+- Added "Export Shader Only" to the export dialog, the File > Export menu, and the Export tool panel to regenerate the shader file without rewriting the map or alphamap.
+
 ## EasyGen 2.0.4
 
 ### Terrain layers

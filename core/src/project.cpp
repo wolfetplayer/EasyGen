@@ -819,6 +819,12 @@ namespace easygen
 			std::error_code code;
 			return std::filesystem::is_regular_file(path, code);
 		}
+
+		bool isDirectory(const std::filesystem::path& path)
+		{
+			std::error_code code;
+			return !path.empty() && std::filesystem::is_directory(path, code);
+		}
 	}
 
 	bool resolveProjectAssetPath(const std::string& projectPath, const std::string& assetPath, std::string& resolved)
@@ -857,6 +863,52 @@ namespace easygen
 		for (const std::filesystem::path& candidate : candidates)
 		{
 			if (!isRegularFile(candidate))
+			{
+				continue;
+			}
+			std::error_code code;
+			const std::filesystem::path absolute = std::filesystem::absolute(candidate, code);
+			resolved = (code ? candidate : absolute).lexically_normal().string();
+			return true;
+		}
+		return false;
+	}
+
+	bool resolveProjectPath(const std::string& projectPath, const std::string& storedPath, const std::string& fallbackPath, std::string& resolved, bool requireDirectory)
+	{
+		const std::filesystem::path projectFile(projectPath);
+		const std::filesystem::path projectDir = projectFile.has_parent_path() ? projectFile.parent_path() : std::filesystem::path(".");
+
+		std::vector<std::filesystem::path> candidates;
+		auto addCandidate = [&](const std::filesystem::path& candidate) {
+			if (candidate.empty())
+			{
+				return;
+			}
+			if (candidate.is_absolute())
+			{
+				candidates.push_back(candidate);
+				return;
+			}
+			candidates.push_back(projectDir / candidate);
+			candidates.push_back(candidate);
+		};
+
+		// Prefer the stored output folder, then the folder derived from the resolved
+		// reference map, and finally the project's own folder. This lets a project
+		// saved on another computer find its game root again instead of trying to
+		// write to a path that only existed on the old machine.
+		addCandidate(storedPath);
+		addCandidate(fallbackPath);
+		if (projectDir.filename() == "maps" && projectDir.has_parent_path())
+		{
+			candidates.push_back(projectDir.parent_path());
+		}
+		candidates.push_back(projectDir);
+
+		for (const std::filesystem::path& candidate : candidates)
+		{
+			if (requireDirectory ? !isDirectory(candidate) : (!isDirectory(candidate) && !isRegularFile(candidate)))
 			{
 				continue;
 			}

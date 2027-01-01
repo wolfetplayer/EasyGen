@@ -41,14 +41,16 @@ namespace easygen
 		int                   width = 256;
 		int                   height = 256;
 		// Texture tile size in world units. Larger values stretch the texture.
+		// The viewport preview and the exported shaders both use this value, so
+		// the in-game tiling matches what is shown in EasyGen.
 		float                 textureScale = 256.0f;
 	};
 
 	struct TerrainMaterial
 	{
 		std::vector<TerrainLayer> layers;
-		// Reference scale used by the legacy global texture-scale control. Per-layer
-		// textureScale values are relative to this when shaders are exported.
+		// Legacy global texture-scale setting. It is only used as the default for
+		// newly created layers; exported shaders use each layer's textureScale.
 		float                     referenceTextureScale = 256.0f;
 	};
 
@@ -163,6 +165,7 @@ namespace easygen
 
 	bool exportTerrainMap(const Terrain& terrain, const std::string& path, const TerrainExportOptions& options, std::string& error);
 	bool exportAlphamapPcx(const Terrain& terrain, const TerrainMaterial& material, const std::string& path, std::string& error);
+	bool exportTerrainShader(const Terrain& terrain, const TerrainMaterial& material, const TerrainExportOptions& options, const std::string& materialRoot, const std::string& shaderFile, std::string& error);
 	bool exportTerrainMaterial(const Terrain& terrain, const TerrainMaterial& material, const TerrainExportOptions& options, const std::string& materialRoot, const std::string& shaderFile, std::string& error);
 	std::string generateTerrainShader(const Terrain& terrain, const TerrainMaterial& material, const std::string& shaderBase, TerrainExportOptions::ShaderTemplate shaderTemplate);
 	bool posterizeTerrain(Terrain& terrain, TerrainMaterial& material, int levels, std::string& error);

@@ -582,6 +582,45 @@ namespace
 			"missing reference path is not resolved", __LINE__);
 		check(!easygen::resolveProjectAssetPath(projectPath.string(), "", resolved),
 			"empty reference path is not resolved", __LINE__);
+
+		const std::filesystem::path outputDir = root / "project" / "out";
+		const std::filesystem::path gameDir = root / "game";
+		std::filesystem::create_directories(outputDir, code);
+		std::filesystem::create_directories(gameDir, code);
+		check(easygen::resolveProjectPath(projectPath.string(), "C:/Users/other/game/main", gameDir.string(), resolved),
+			"stale material root falls back", __LINE__);
+		check(!resolved.empty() && std::filesystem::equivalent(resolved, gameDir, code),
+			"stale material root uses fallback folder", __LINE__);
+		check(easygen::resolveProjectPath(projectPath.string(), "out", gameDir.string(), resolved),
+			"relative material root resolves", __LINE__);
+		check(!resolved.empty() && std::filesystem::equivalent(resolved, outputDir, code),
+			"relative material root resolves against project directory", __LINE__);
+		check(easygen::resolveProjectPath(projectPath.string(), gameDir.string(), "", resolved),
+			"existing material root is kept", __LINE__);
+		check(!resolved.empty() && std::filesystem::equivalent(resolved, gameDir, code),
+			"existing material root resolves to itself", __LINE__);
+		check(easygen::resolveProjectPath(projectPath.string(), "C:/elsewhere/game", "", resolved),
+			"stale material root falls back to project folder", __LINE__);
+		check(!resolved.empty() && std::filesystem::equivalent(resolved, projectPath.parent_path(), code),
+			"stale material root uses project folder", __LINE__);
+		const std::filesystem::path mapsProject = root / "game" / "maps" / "sv_barn.egn";
+		check(easygen::resolveProjectPath(mapsProject.string(), "C:/elsewhere/game/main", "", resolved),
+			"stale material root falls back from maps folder", __LINE__);
+		check(!resolved.empty() && std::filesystem::equivalent(resolved, root / "game", code),
+			"stale material root uses parent of maps folder", __LINE__);
+		const std::filesystem::path pk3Root = gameDir / "etmain.pk3";
+		{
+			std::ofstream out(pk3Root, std::ios::binary);
+			out << "PK\x03\x04";
+		}
+		check(easygen::resolveProjectPath(projectPath.string(), pk3Root.string(), gameDir.string(), resolved, false),
+			"pk3 texture root is kept", __LINE__);
+		check(!resolved.empty() && std::filesystem::equivalent(resolved, pk3Root, code),
+			"pk3 texture root resolves to itself", __LINE__);
+		check(easygen::resolveProjectPath(projectPath.string(), pk3Root.string(), gameDir.string(), resolved),
+			"directory-only resolution skips pk3", __LINE__);
+		check(!resolved.empty() && std::filesystem::equivalent(resolved, gameDir, code),
+			"directory-only resolution falls back from pk3", __LINE__);
 		std::filesystem::remove_all(root, code);
 	}
 
@@ -894,15 +933,18 @@ namespace
 		const std::string q3map2 = easygen::generateTerrainShader(terrain, material, "test/terrain", easygen::TerrainExportOptions::ShaderTemplate::Q3Map2);
 		check(q3map2.find("q3map_lightmapsamplesize") != std::string::npos, "q3map2 shader", __LINE__);
 		check(q3map2.find("textures/test/terrain.vertex") != std::string::npos, "q3map2 vertex shader", __LINE__);
-		check(q3map2.find("tcmod scale 2.000000 2.000000") != std::string::npos, "q3map2 per-layer scale", __LINE__);
-		check(q3map2.find("tcmod scale 0.500000 0.500000") != std::string::npos, "q3map2 per-layer scale 2", __LINE__);
+		check(q3map2.find("tcmod scale 0.250000 0.250000") != std::string::npos, "q3map2 per-layer scale", __LINE__);
+		check(q3map2.find("tcmod scale 0.062500 0.062500") != std::string::npos, "q3map2 per-layer scale 2", __LINE__);
 		const std::string wolfet = easygen::generateTerrainShader(terrain, material, "test/terrain", easygen::TerrainExportOptions::ShaderTemplate::WolfET);
 		check(wolfet.find("q3map_baseshader") != std::string::npos, "wolfet shader", __LINE__);
 		check(wolfet.find("textures/test/terrain_base") != std::string::npos, "wolfet base shader", __LINE__);
+		check(wolfet.find("tcmod scale 0.250000 0.250000") != std::string::npos, "wolfet per-layer scale", __LINE__);
+		check(wolfet.find("tcmod scale 0.062500 0.062500") != std::string::npos, "wolfet per-layer scale 2", __LINE__);
 		const std::string standard = easygen::generateTerrainShader(terrain, material, "test/terrain", easygen::TerrainExportOptions::ShaderTemplate::Standard);
 		check(standard.find("surfaceparm nolightmap") != std::string::npos, "standard shader", __LINE__);
-		check(standard.find("tcmod scale 1.000000 1.000000") != std::string::npos, "standard per-layer scale", __LINE__);
+		check(standard.find("tcmod scale 1.000000 1.000000") == std::string::npos, "standard identity scale omitted", __LINE__);
 		check(standard.find("tcmod scale 0.250000 0.250000") != std::string::npos, "standard per-layer scale 2", __LINE__);
+		check(standard.find("tcmod scale 0.062500 0.062500") != std::string::npos, "standard per-layer scale 3", __LINE__);
 		const std::filesystem::path shaderRoot = std::filesystem::temp_directory_path() / "easygen-shader-override-test";
 		std::filesystem::remove_all(shaderRoot);
 		easygen::TerrainExportOptions overrideOptions = options;
@@ -942,6 +984,85 @@ namespace
 		std::filesystem::remove(trianglePath);
 		std::filesystem::remove(path);
 		std::filesystem::remove(insertPath);
+	}
+
+	void testShaderScale()
+	{
+		// Regression for exported shader texture scale: the in-game tiling must match
+		// the viewport, which repeats each layer every textureScale world units.
+		easygen::Terrain terrain;
+		terrain.reset(2, 2, 0.0, 0.0, 512.0, 512.0, 0.0);
+		easygen::TerrainMaterial material;
+		material.layers.resize(2);
+		material.layers[0].texture = "textures/test/ground";
+		material.layers[1].texture = "textures/test/rock";
+		material.layers[0].width = 128;
+		material.layers[0].height = 128;
+		material.layers[1].width = 1024;
+		material.layers[1].height = 1024;
+		material.referenceTextureScale = 1280.0f;
+		material.layers[0].textureScale = 1280.0f;
+		material.layers[1].textureScale = 640.0f;
+
+		const std::string q3map2 = easygen::generateTerrainShader(terrain, material, "test/terrain", easygen::TerrainExportOptions::ShaderTemplate::Q3Map2);
+		check(q3map2.find("q3map_tcGen ivector ( 256 0 0 ) ( 0 256 0 )") != std::string::npos, "shader scale cell tcgen", __LINE__);
+		check(q3map2.find("tcmod scale 0.025000 0.025000") != std::string::npos, "shader scale q3map2 0.025", __LINE__);
+		check(q3map2.find("tcmod scale 0.050000 0.050000") != std::string::npos, "shader scale q3map2 0.05", __LINE__);
+
+		// The legacy global reference scale must not influence exported tiling.
+		material.referenceTextureScale = 256.0f;
+		const std::string q3map2Again = easygen::generateTerrainShader(terrain, material, "test/terrain", easygen::TerrainExportOptions::ShaderTemplate::Q3Map2);
+		check(q3map2 == q3map2Again, "shader scale ignores reference scale", __LINE__);
+
+		const std::string wolfet = easygen::generateTerrainShader(terrain, material, "test/terrain", easygen::TerrainExportOptions::ShaderTemplate::WolfET);
+		check(wolfet.find("tcmod scale 0.025000 0.025000") != std::string::npos, "shader scale wolfet 0.025", __LINE__);
+		check(wolfet.find("tcmod scale 0.050000 0.050000") != std::string::npos, "shader scale wolfet 0.05", __LINE__);
+
+		const std::string standard = easygen::generateTerrainShader(terrain, material, "test/terrain", easygen::TerrainExportOptions::ShaderTemplate::Standard);
+		check(standard.find("tcmod scale 0.025000 0.025000") != std::string::npos, "shader scale standard 0.025", __LINE__);
+		check(standard.find("tcmod scale 0.050000 0.050000") != std::string::npos, "shader scale standard 0.05", __LINE__);
+
+		// Non-square cells need different s and t factors.
+		terrain.reset(2, 2, 0.0, 0.0, 512.0, 256.0, 0.0);
+		const std::string nonSquare = easygen::generateTerrainShader(terrain, material, "test/terrain", easygen::TerrainExportOptions::ShaderTemplate::Q3Map2);
+		check(nonSquare.find("q3map_tcGen ivector ( 256 0 0 ) ( 0 128 0 )") != std::string::npos, "shader scale non-square tcgen", __LINE__);
+		check(nonSquare.find("tcmod scale 0.025000 0.025000") != std::string::npos, "shader scale non-square factors", __LINE__);
+	}
+
+	void testShaderOnlyExport()
+	{
+		easygen::Terrain terrain;
+		terrain.reset(2, 2, 0.0, 0.0, 512.0, 512.0, 0.0);
+		easygen::TerrainMaterial material;
+		material.layers.resize(1);
+		material.layers[0].texture = "textures/test/ground";
+		material.layers[0].textureScale = 512.0f;
+		easygen::TerrainExportOptions options;
+		options.shaderBase = "test/terrain";
+		options.alphamap = "maps/should_not_be_written.pcx";
+		options.shaderTemplate = easygen::TerrainExportOptions::ShaderTemplate::Q3Map2;
+
+		const std::filesystem::path root = std::filesystem::temp_directory_path() / "easygen-shader-only-test";
+		std::filesystem::remove_all(root);
+		std::string error;
+		check(easygen::exportTerrainShader(terrain, material, options, root.string(), "only.shader", error), "shader only export", __LINE__);
+		const std::filesystem::path shaderPath = root / "scripts" / "only.shader";
+		check(std::filesystem::is_regular_file(shaderPath), "shader only file written", __LINE__);
+		check(!std::filesystem::exists(root / "maps" / "should_not_be_written.pcx"), "shader only skips alphamap", __LINE__);
+		const std::vector<unsigned char> shader = readBinary(shaderPath);
+		const std::string shaderText(shader.begin(), shader.end());
+		check(shaderText == easygen::generateTerrainShader(terrain, material, options.shaderBase, options.shaderTemplate), "shader only content", __LINE__);
+
+		std::filesystem::create_directories(root);
+		{
+			std::ofstream blocker(root / "blocker", std::ios::binary);
+			blocker << "not a folder";
+		}
+		std::string failure;
+		check(!easygen::exportTerrainShader(terrain, material, options, (root / "blocker" / "nested").string(), "only.shader", failure),
+			"shader export fails when folder cannot be created", __LINE__);
+		check(failure.find("cannot create shader folder") != std::string::npos, "shader export folder error message", __LINE__);
+		std::filesystem::remove_all(root);
 	}
 
 	void testModelLoader()
@@ -1128,6 +1249,8 @@ int main()
 	testMdf();
 	testTerrainImport();
 	testExportOptions();
+	testShaderScale();
+	testShaderOnlyExport();
 	testModelLoader();
 	testLegacyProject();
 
