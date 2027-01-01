@@ -49,7 +49,7 @@
 
 namespace
 {
-	constexpr const char* kEasyGenVersion = "2.0.5";
+	constexpr const char* kEasyGenVersion = "2.0.6";
 
 	struct ModelInstance
 	{

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## EasyGen 2.0.6
 
 ### Terrain layers
 
@@ -18,6 +18,7 @@
 ### UI
 
 - **Export Shader Only** now opens a template chooser with Standard, Q3Map2, and WolfET options instead of silently using the current export template.
+- Version bumped to 2.0.6.
 
 ## EasyGen 2.0.5
 
