@@ -2,7 +2,7 @@
 
 EasyGen is a terrain generator and editor for Quake III engine games. This repository contains the portable SDL2/ImGui rewrite, the command-line map tools, and the preserved legacy MFC source.
 
-Current version: **2.0.4**. Original EasyGen version: **1.42** by Francesco Bancalà.
+Current version: **2.0.5**. Original EasyGen version: **1.42** by Francesco Bancalà.
 
 ## Build (MSYS2 MinGW)
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## EasyGen 2.0.5
 
 ### Fixes
 
@@ -15,6 +15,7 @@
 ### UI
 
 - Added a Windows XP Luna-inspired theme with the system Tahoma font when available.
+- Version bumped to 2.0.5.
 
 ## EasyGen 2.0.4
 
