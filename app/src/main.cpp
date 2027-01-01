@@ -144,6 +144,7 @@ namespace
 	{
 		SDL_Window*                       window = nullptr;
 		SDL_GLContext                     glContext = nullptr;
+		ImFont*                           xpFont = nullptr;
 		easygen::editor::FlyCamera        camera;
 		easygen::Terrain                  terrain;
 		easygen::ReferenceMesh            reference;
@@ -2322,7 +2323,7 @@ namespace
 			else if (key == "triFrame") app.terrainTriFrame = std::atoi(value.c_str()) != 0;
 			else if (key == "playerCamera") app.playerCamera = std::atoi(value.c_str()) != 0;
 			else if (key == "recent") app.recentProjects.push_back(value);
-			else if (key == "theme") app.theme = std::clamp(std::atoi(value.c_str()), 0, 3);
+			else if (key == "theme") app.theme = std::clamp(std::atoi(value.c_str()), 0, 4);
 			else if (key == "uiScale") app.uiScale = std::clamp(static_cast<float>(std::atof(value.c_str())), 0.75f, 2.0f);
 			else if (key == "sculptTool") app.sculptTool = std::clamp(std::atoi(value.c_str()), 0, 12);
 			else if (key == "brushRadius") app.brushRadius = std::clamp(static_cast<float>(std::atof(value.c_str())), 16.0f, 8192.0f);
@@ -2431,7 +2432,7 @@ namespace
 	void applyTheme(AppState& app)
 	{
 		ImGuiStyle& style = ImGui::GetStyle();
-		if (app.theme == 1)
+		if (app.theme == 1 || app.theme == 4)
 		{
 			ImGui::StyleColorsLight();
 		}
@@ -2443,6 +2444,10 @@ namespace
 		style.FrameRounding = 4.0f;
 		style.GrabRounding = 4.0f;
 		style.TabRounding = 4.0f;
+		style.WindowBorderSize = 1.0f;
+		style.ChildBorderSize = 1.0f;
+		style.PopupBorderSize = 1.0f;
+		style.FrameBorderSize = 0.0f;
 		if (app.theme == 2)
 		{
 			style.Colors[ImGuiCol_WindowBg] = ImVec4(0.05f, 0.08f, 0.13f, 0.98f);
@@ -2476,6 +2481,78 @@ namespace
 			style.Colors[ImGuiCol_TabHovered] = ImVec4(0.36f, 0.24f, 0.13f, 1.0f);
 			style.Colors[ImGuiCol_TabSelected] = ImVec4(0.29f, 0.20f, 0.11f, 1.0f);
 		}
+		else if (app.theme == 4)
+		{
+			// Windows XP Luna-inspired palette.
+			const ImVec4 lunaBlue(0.0f, 0.329f, 0.890f, 1.0f);
+			const ImVec4 lunaMidBlue(0.227f, 0.431f, 0.647f, 1.0f);
+			const ImVec4 beige(0.925f, 0.914f, 0.847f, 1.0f);
+			const ImVec4 beigeLight(0.969f, 0.961f, 0.933f, 1.0f);
+			const ImVec4 beigeDark(0.839f, 0.827f, 0.773f, 1.0f);
+
+			style.WindowRounding = 4.0f;
+			style.FrameRounding = 2.0f;
+			style.GrabRounding = 2.0f;
+			style.TabRounding = 2.0f;
+			style.FrameBorderSize = 1.0f;
+
+			style.Colors[ImGuiCol_Text] = ImVec4(0.0f, 0.0f, 0.0f, 1.0f);
+			style.Colors[ImGuiCol_TextDisabled] = ImVec4(0.50f, 0.50f, 0.50f, 1.0f);
+			style.Colors[ImGuiCol_WindowBg] = beige;
+			style.Colors[ImGuiCol_ChildBg] = beigeLight;
+			style.Colors[ImGuiCol_PopupBg] = beigeLight;
+			style.Colors[ImGuiCol_Border] = ImVec4(0.55f, 0.54f, 0.50f, 1.0f);
+			style.Colors[ImGuiCol_BorderShadow] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+			style.Colors[ImGuiCol_FrameBg] = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
+			style.Colors[ImGuiCol_FrameBgHovered] = ImVec4(1.0f, 1.0f, 0.88f, 1.0f);
+			style.Colors[ImGuiCol_FrameBgActive] = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
+			style.Colors[ImGuiCol_TitleBg] = ImVec4(0.70f, 0.81f, 0.94f, 1.0f);
+			style.Colors[ImGuiCol_TitleBgActive] = ImVec4(0.55f, 0.72f, 0.93f, 1.0f);
+			style.Colors[ImGuiCol_TitleBgCollapsed] = ImVec4(0.75f, 0.84f, 0.94f, 1.0f);
+			style.Colors[ImGuiCol_MenuBarBg] = beige;
+			style.Colors[ImGuiCol_ScrollbarBg] = ImVec4(0.94f, 0.93f, 0.88f, 1.0f);
+			style.Colors[ImGuiCol_ScrollbarGrab] = ImVec4(0.78f, 0.76f, 0.70f, 1.0f);
+			style.Colors[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.68f, 0.66f, 0.60f, 1.0f);
+			style.Colors[ImGuiCol_ScrollbarGrabActive] = ImVec4(0.58f, 0.56f, 0.50f, 1.0f);
+			style.Colors[ImGuiCol_CheckMark] = ImVec4(0.0f, 0.25f, 0.70f, 1.0f);
+			style.Colors[ImGuiCol_SliderGrab] = lunaMidBlue;
+			style.Colors[ImGuiCol_SliderGrabActive] = lunaBlue;
+			style.Colors[ImGuiCol_Button] = ImVec4(0.93f, 0.92f, 0.86f, 1.0f);
+			style.Colors[ImGuiCol_ButtonHovered] = ImVec4(1.0f, 0.98f, 0.88f, 1.0f);
+			style.Colors[ImGuiCol_ButtonActive] = beigeDark;
+			style.Colors[ImGuiCol_Header] = ImVec4(0.72f, 0.83f, 0.96f, 1.0f);
+			style.Colors[ImGuiCol_HeaderHovered] = ImVec4(0.82f, 0.90f, 0.98f, 1.0f);
+			style.Colors[ImGuiCol_HeaderActive] = ImVec4(0.62f, 0.76f, 0.93f, 1.0f);
+			style.Colors[ImGuiCol_Separator] = ImVec4(0.65f, 0.64f, 0.59f, 1.0f);
+			style.Colors[ImGuiCol_SeparatorHovered] = lunaMidBlue;
+			style.Colors[ImGuiCol_SeparatorActive] = lunaBlue;
+			style.Colors[ImGuiCol_ResizeGrip] = ImVec4(0.72f, 0.83f, 0.96f, 0.50f);
+			style.Colors[ImGuiCol_ResizeGripHovered] = lunaMidBlue;
+			style.Colors[ImGuiCol_ResizeGripActive] = lunaBlue;
+			style.Colors[ImGuiCol_Tab] = ImVec4(0.89f, 0.88f, 0.82f, 1.0f);
+			style.Colors[ImGuiCol_TabHovered] = ImVec4(1.0f, 0.96f, 0.85f, 1.0f);
+			style.Colors[ImGuiCol_TabSelected] = ImVec4(1.0f, 0.99f, 0.94f, 1.0f);
+			style.Colors[ImGuiCol_TabSelectedOverline] = lunaBlue;
+			style.Colors[ImGuiCol_TabDimmed] = ImVec4(0.85f, 0.84f, 0.78f, 1.0f);
+			style.Colors[ImGuiCol_TabDimmedSelected] = ImVec4(0.95f, 0.94f, 0.89f, 1.0f);
+			style.Colors[ImGuiCol_TabDimmedSelectedOverline] = lunaMidBlue;
+			style.Colors[ImGuiCol_PlotLines] = lunaMidBlue;
+			style.Colors[ImGuiCol_PlotLinesHovered] = lunaBlue;
+			style.Colors[ImGuiCol_PlotHistogram] = lunaMidBlue;
+			style.Colors[ImGuiCol_PlotHistogramHovered] = lunaBlue;
+			style.Colors[ImGuiCol_TextSelectedBg] = ImVec4(0.19f, 0.42f, 0.77f, 0.35f);
+			style.Colors[ImGuiCol_DragDropTarget] = ImVec4(1.0f, 0.60f, 0.0f, 1.0f);
+			style.Colors[ImGuiCol_NavCursor] = lunaBlue;
+			style.Colors[ImGuiCol_NavWindowingHighlight] = ImVec4(1.0f, 1.0f, 1.0f, 0.70f);
+			style.Colors[ImGuiCol_NavWindowingDimBg] = ImVec4(0.80f, 0.80f, 0.80f, 0.20f);
+			style.Colors[ImGuiCol_ModalWindowDimBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.35f);
+			style.Colors[ImGuiCol_TableHeaderBg] = ImVec4(0.88f, 0.87f, 0.80f, 1.0f);
+			style.Colors[ImGuiCol_TableBorderStrong] = ImVec4(0.65f, 0.64f, 0.59f, 1.0f);
+			style.Colors[ImGuiCol_TableBorderLight] = ImVec4(0.82f, 0.81f, 0.75f, 1.0f);
+			style.Colors[ImGuiCol_TableRowBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+			style.Colors[ImGuiCol_TableRowBgAlt] = ImVec4(0.0f, 0.0f, 0.0f, 0.03f);
+		}
+		ImGui::GetIO().FontDefault = app.theme == 4 ? app.xpFont : nullptr;
 	}
 
 	void applyUiScale(AppState& app)
@@ -5019,9 +5096,9 @@ namespace
 		if (ImGui::BeginPopupModal("Preferences", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
 		{
 			bool projectSettingsChanged = false;
-			if (ImGui::Combo("Theme", &app.theme, "Dark\0Light\0Midnight\0Warm\0"))
+			if (ImGui::Combo("Theme", &app.theme, "Dark\0Light\0Midnight\0Warm\0Windows XP\0"))
 			{
-				app.theme = std::clamp(app.theme, 0, 3);
+				app.theme = std::clamp(app.theme, 0, 4);
 				applyTheme(app);
 				savePreferences(app);
 			}
@@ -6343,6 +6420,27 @@ int main(int argc, char** argv)
 	ImGui::CreateContext();
 	ImGuiIO& io = ImGui::GetIO();
 	io.IniFilename = nullptr;
+	io.Fonts->AddFontDefault();
+	{
+		std::filesystem::path tahomaPath;
+		const char* windowsDir = std::getenv("WINDIR");
+		if (windowsDir != nullptr && windowsDir[0] != '\0')
+		{
+			tahomaPath = std::filesystem::path(windowsDir) / "Fonts" / "tahoma.ttf";
+		}
+		else
+		{
+			tahomaPath = "C:/Windows/Fonts/tahoma.ttf";
+		}
+		std::error_code fontError;
+		if (std::filesystem::is_regular_file(tahomaPath, fontError))
+		{
+			ImFontConfig fontConfig;
+			fontConfig.OversampleH = 2;
+			fontConfig.OversampleV = 1;
+			app.xpFont = io.Fonts->AddFontFromFileTTF(tahomaPath.string().c_str(), 15.0f, &fontConfig);
+		}
+	}
 	applyTheme(app);
 	applyUiScale(app);
 	ImGui_ImplSDL2_InitForOpenGL(window, glContext);

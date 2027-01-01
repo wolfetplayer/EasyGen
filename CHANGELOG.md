@@ -12,6 +12,10 @@
 
 - Added "Export Shader Only" to the export dialog, the File > Export menu, and the Export tool panel to regenerate the shader file without rewriting the map or alphamap.
 
+### UI
+
+- Added a Windows XP Luna-inspired theme with the system Tahoma font when available.
+
 ## EasyGen 2.0.4
 
 ### Terrain layers

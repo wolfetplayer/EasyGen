@@ -74,7 +74,7 @@ build/mingw-debug/cli/easygen-cli.exe mesh path/to/map.map
 - Existing terrain import from `.map` terrain brushes
 - Tabbed Map/Material/Shader export dialog with standard, Q3Map2, and WolfET shader templates, plus shader-only re-export
 - Project save/open, undo/redo, autosave recovery, recent files, and preferences
-- Four UI themes, adjustable UI scale, viewport overlays, and in-app controls help
+- Five UI themes, including a Windows XP Luna-inspired theme, adjustable UI scale, viewport overlays, and in-app controls help
 
 Preferences are stored in `%APPDATA%\EasyGen\preferences.txt`. If that location is not writable, EasyGen falls back to `easygen_preferences.txt` next to the executable or in the current directory.
 
